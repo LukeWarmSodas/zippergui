@@ -2,6 +2,7 @@ const folderTree = document.getElementById("folderTree");
 const refreshFoldersBtn = document.getElementById("refreshFolders");
 const startZipBtn = document.getElementById("startZip");
 const flattenFolderBtn = document.getElementById("flattenFolder");
+const convert7zBtn = document.getElementById("convert7z");
 const statusText = document.getElementById("statusText");
 const refreshJobsBtn = document.getElementById("refreshJobs");
 const jobsList = document.getElementById("jobsList");
@@ -19,6 +20,21 @@ function getProgressPercent(job) {
   if (job.status === "completed") return 100;
   if (job.status === "failed" || job.status === "cancelled") return Math.max(0, job.progressPercent || 0);
   return Math.max(0, Math.min(100, job.progressPercent || 0));
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function renderConvertOutputs(job) {
+  if (!Array.isArray(job.outputs) || job.outputs.length === 0) return "-";
+  const items = job.outputs
+    .map((o) => {
+      const detail = o.status === "converted" ? `→ ${escapeHtml(o.output)}` : escapeHtml(o.error || "");
+      return `<li><span class="mono">${escapeHtml(o.status)}</span> ${escapeHtml(o.source)} ${detail}</li>`;
+    })
+    .join("");
+  return `<ul class="convert-outputs">${items}</ul>`;
 }
 
 function createNode(node) {
@@ -114,10 +130,13 @@ async function loadJobs() {
     const item = document.createElement("details");
     item.className = "job-item";
     const progress = getProgressPercent(job);
+    const isConvert = job.type === "convert-7z";
+    const unit = isConvert ? "archives" : "entries";
     const progressLabel =
-      job.totalEntries > 0 ? `${job.processedEntries}/${job.totalEntries} entries` : "Preparing...";
-    const download =
-      job.status === "completed" && job.outputFile
+      job.totalEntries > 0 ? `${job.processedEntries}/${job.totalEntries} ${unit}` : "Preparing...";
+    const download = isConvert
+      ? renderConvertOutputs(job)
+      : job.status === "completed" && job.outputFile
         ? `<a href="/api/download/${encodeURIComponent(job.outputFile)}" target="_blank" rel="noreferrer">${job.outputFile}</a>`
         : job.outputFile || "-";
     const action =
@@ -128,7 +147,7 @@ async function loadJobs() {
       <summary class="job-summary">
         <div class="job-summary-top">
           <span class="mono">${job.id.slice(0, 8)}</span>
-          <span>${job.sourceRelativePath}</span>
+          <span>${isConvert ? "[7z→zip] " : ""}${escapeHtml(job.sourceRelativePath)}</span>
           ${formatStatus(job.status)}
           <span class="job-progress-text">${progress}%</span>
         </div>
@@ -137,7 +156,8 @@ async function loadJobs() {
         </div>
       </summary>
       <div class="job-details">
-        <p><strong>Entries:</strong> ${progressLabel}</p>
+        <p><strong>${isConvert ? "Archives" : "Entries"}:</strong> ${progressLabel}</p>
+        ${job.error && !(isConvert && job.outputs?.length) ? `<p><strong>Error:</strong> ${escapeHtml(job.error)}</p>` : ""}
         <p><strong>Delete Source:</strong> ${job.deleteSourceAfterZip ? "Yes" : "No"}</p>
         <p><strong>Size:</strong> ${formatBytes(job.bytesWritten)}</p>
         <p><strong>Output:</strong> ${download}</p>
@@ -189,6 +209,29 @@ async function startJob() {
   await loadJobs();
 }
 
+async function convert7z() {
+  const sourceRelativePath = selectedFolder;
+  const deleteSourceAfterZip = deleteSourceAfterZipEl.checked;
+  if (!sourceRelativePath) {
+    statusText.textContent = "Select a folder first.";
+    return;
+  }
+
+  statusText.textContent = `Starting .7z conversion for "${sourceRelativePath}"...`;
+  const res = await fetch("/api/convert-7z", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sourceRelativePath, deleteSourceAfterZip })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    statusText.textContent = `Failed to start conversion: ${data.error || "Unknown error"}`;
+    return;
+  }
+  statusText.textContent = `Conversion job ${data.job.id.slice(0, 8)} started.`;
+  await loadJobs();
+}
+
 async function flattenFolder() {
   const sourceRelativePath = selectedFolder;
   if (!sourceRelativePath) {
@@ -225,6 +268,22 @@ startZipBtn.addEventListener("click", () => {
     statusText.textContent = `Could not start zip: ${err.message}`;
   });
 });
+
+convert7zBtn.addEventListener("click", () => {
+  convert7z().catch((err) => {
+    statusText.textContent = `Could not start conversion: ${err.message}`;
+  });
+});
+
+fetch("/api/health")
+  .then((res) => res.json())
+  .then((data) => {
+    if (data.sevenZipAvailable === false) {
+      convert7zBtn.disabled = true;
+      convert7zBtn.title = "7-Zip is not installed on the server";
+    }
+  })
+  .catch(() => {});
 
 flattenFolderBtn.addEventListener("click", () => {
   flattenFolder().catch((err) => {

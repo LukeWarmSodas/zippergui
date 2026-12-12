@@ -4,7 +4,8 @@
   "description": "Dockerized web UI for background folder zipping",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "convert-7z": "node scripts/7z-to-zip.js"
   },
   "dependencies": {
     "archiver": "^7.0.1",

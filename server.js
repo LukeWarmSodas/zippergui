@@ -4,6 +4,7 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const archiver = require("archiver");
 const crypto = require("crypto");
+const { convert7zToZip, find7zFiles, findSevenZip } = require("./lib/convert7z");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -14,6 +15,7 @@ const JOB_STORE_PATH = process.env.JOB_STORE_PATH || path.join(OUTPUT_DIR, "jobs
 const RETENTION_DAYS = Number(process.env.ZIP_RETENTION_DAYS || 7);
 const RETENTION_SCAN_MS = Number(process.env.RETENTION_SCAN_MS || 60_000);
 const ALLOW_SOURCE_DELETE = String(process.env.ALLOW_SOURCE_DELETE || "false").toLowerCase() === "true";
+const CONVERT_TMP_DIR = process.env.CONVERT_TMP_DIR || path.join(OUTPUT_DIR, ".convert-tmp");
 
 const jobs = new Map();
 const activeJobs = new Map();
@@ -70,11 +72,12 @@ async function loadPersistedJobs() {
   }
 }
 
-function makeJob(sourceRelativePath, deleteSourceAfterZip) {
+function makeJob(sourceRelativePath, deleteSourceAfterZip, type = "zip") {
   const id = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   return {
     id,
+    type,
     sourceRelativePath,
     status: "queued",
     createdAt,
@@ -198,6 +201,84 @@ async function runZipJob(job) {
   }
 }
 
+function toRootRelative(absPath) {
+  return path.relative(ROOT_DIR, absPath).replaceAll("\\", "/");
+}
+
+// Converts every .7z under the job's folder (recursively) into a .zip next to it.
+async function runConvertJob(job) {
+  const sourceAbs = safeResolve(ROOT_DIR, job.sourceRelativePath);
+  const controller = new AbortController();
+  const active = { cancel: () => controller.abort(), done: null };
+  activeJobs.set(job.id, active);
+
+  const work = (async () => {
+    const archives = await find7zFiles(sourceAbs);
+    job.status = "running";
+    job.startedAt = new Date().toISOString();
+    job.totalEntries = archives.length;
+    job.processedEntries = 0;
+    job.progressPercent = 0;
+    job.outputs = [];
+    await persistJobs();
+
+    if (archives.length === 0) {
+      throw new Error("No .7z files found in this folder.");
+    }
+
+    const failures = [];
+    for (const [index, archive] of archives.entries()) {
+      if (controller.signal.aborted) return;
+      const entry = { source: toRootRelative(archive), output: null, status: "running", error: null };
+      job.outputs.push(entry);
+      try {
+        const result = await convert7zToZip(archive, {
+          tmpDir: CONVERT_TMP_DIR,
+          deleteSource: job.deleteSourceAfterZip,
+          signal: controller.signal,
+          onProgress: ({ phase, percent }) => {
+            const within = phase === "extract" ? percent / 2 : 50 + percent / 2;
+            job.progressPercent = Math.min(99, Math.floor(((index + within / 100) / archives.length) * 100));
+          }
+        });
+        entry.status = "converted";
+        entry.output = toRootRelative(result.outputPath);
+        job.bytesWritten += result.bytesWritten;
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        if (err.code === "EEXIST") {
+          entry.status = "skipped";
+          entry.error = err.message;
+        } else {
+          entry.status = "failed";
+          entry.error = err.message;
+          failures.push(`${entry.source}: ${err.message}`);
+        }
+      }
+      job.processedEntries = index + 1;
+      job.progressPercent = Math.floor(((index + 1) / archives.length) * 100);
+      persistJobs().catch(() => {});
+    }
+
+    job.finishedAt = new Date().toISOString();
+    if (failures.length > 0) {
+      job.status = "failed";
+      job.error = `${failures.length} of ${archives.length} failed. ${failures.join(" | ")}`;
+    } else {
+      job.status = "completed";
+      job.progressPercent = 100;
+    }
+    await persistJobs();
+  })();
+
+  active.done = work.catch(() => {});
+  try {
+    await work;
+  } finally {
+    activeJobs.delete(job.id);
+  }
+}
+
 async function cancelJob(job) {
   if (job.status !== "running" && job.status !== "queued") {
     throw new Error("Only queued or running jobs can be cancelled.");
@@ -208,7 +289,13 @@ async function cancelJob(job) {
 
 async function forceStopAndDeleteJob(job) {
   const active = activeJobs.get(job.id);
-  if (active) {
+  job.status = "cancelled";
+  if (active?.cancel) {
+    // Convert jobs clean up their own temp folder and partial zip once aborted.
+    active.cancel();
+    await active.done;
+    activeJobs.delete(job.id);
+  } else if (active) {
     try {
       active.archive.abort();
     } catch (_err) {}
@@ -280,7 +367,7 @@ async function applyRetention() {
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, rootDir: ROOT_DIR, outputDir: OUTPUT_DIR });
+  res.json({ ok: true, rootDir: ROOT_DIR, outputDir: OUTPUT_DIR, sevenZipAvailable: Boolean(findSevenZip()) });
 });
 
 app.get("/api/folders", async (_req, res) => {
@@ -369,6 +456,49 @@ app.get("/api/download/:file", (req, res) => {
   return res.download(filePath);
 });
 
+app.post("/api/convert-7z", async (req, res) => {
+  const sourceRelativePath = (req.body?.sourceRelativePath || "").trim();
+  const deleteSource = Boolean(req.body?.deleteSourceAfterZip) && ALLOW_SOURCE_DELETE;
+  if (!sourceRelativePath) {
+    return res.status(400).json({ error: "sourceRelativePath is required." });
+  }
+  if (!findSevenZip()) {
+    return res.status(500).json({ error: "7-Zip is not installed on the server (need 7zz, 7z or 7za, or SEVEN_ZIP_BIN)." });
+  }
+
+  let sourceAbs;
+  try {
+    sourceAbs = safeResolve(ROOT_DIR, sourceRelativePath);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  try {
+    const stats = await fsp.stat(sourceAbs);
+    if (!stats.isDirectory()) {
+      return res.status(400).json({ error: "Path is not a directory." });
+    }
+  } catch {
+    return res.status(404).json({ error: "Directory does not exist." });
+  }
+
+  const job = makeJob(sourceRelativePath, deleteSource, "convert-7z");
+  jobs.set(job.id, job);
+  await persistJobs();
+
+  runConvertJob(job).catch((err) => {
+    if (job.status === "cancelled") {
+      return;
+    }
+    job.status = "failed";
+    job.finishedAt = new Date().toISOString();
+    job.error = err.message;
+    persistJobs().catch(() => {});
+  });
+
+  return res.status(202).json({ job });
+});
+
 app.post("/api/flatten", async (req, res) => {
   const sourceRelativePath = (req.body?.sourceRelativePath || "").trim();
   if (!sourceRelativePath) {
@@ -435,6 +565,7 @@ app.post("/api/flatten", async (req, res) => {
 async function start() {
   await ensureDir(ROOT_DIR);
   await ensureDir(OUTPUT_DIR);
+  await fsp.rm(CONVERT_TMP_DIR, { recursive: true, force: true }).catch(() => {});
   await loadPersistedJobs();
   await applyRetention();
   setInterval(() => {
@@ -448,6 +579,7 @@ async function start() {
     console.log(`Source root: ${ROOT_DIR}`);
     console.log(`Zip output: ${OUTPUT_DIR}`);
     console.log(`Allow source deletion: ${ALLOW_SOURCE_DELETE}`);
+    console.log(`7-Zip for .7z conversion: ${findSevenZip() || "not found (conversion disabled)"}`);
   });
 }
 
