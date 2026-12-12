@@ -14,6 +14,7 @@ Designed to run in Docker so you can mount a folder, pick subfolders from the UI
 - Persisted job history (`jobs.json`)
 - Optional zip retention cleanup (disabled in compose by default)
 - Download completed archives directly from the jobs table
+- Convert `.7z` archives to `.zip` (from the UI, the API, or a standalone script)
 
 ## Quick Start (Docker Compose)
 
@@ -113,9 +114,56 @@ Returns one job by ID.
 
 Cancels a `queued` or `running` job, deletes any partial zip output, and removes the job from history.
 
+### `POST /api/convert-7z`
+
+Starts a background job that converts every `.7z` file in a folder (and its subfolders) into a `.zip` with the same name, written next to the original. Existing `.zip` files are left alone and the archive is reported as skipped. Password-protected or damaged archives are reported as failed and left in place.
+
+Request body:
+
+```json
+{
+  "sourceRelativePath": "my-folder",
+  "deleteSourceAfterZip": false
+}
+```
+
+`deleteSourceAfterZip` deletes each `.7z` after it converts, and is honored only when `ALLOW_SOURCE_DELETE=true`. The job shows up in `GET /api/jobs` with `type: "convert-7z"` and an `outputs` list giving the result for each archive.
+
 ### `GET /api/download/:file`
 
 Downloads a completed zip file.
+
+## 7z to zip conversion
+
+Extraction uses the 7-Zip command line tool. The Docker image installs it (`apk add 7zip`). For local development, install 7-Zip yourself (`7zz`, `7z` or `7za` on `PATH`), or point `SEVEN_ZIP_BIN` at the executable. Without it the UI's "Convert .7z to .zip" button is disabled.
+
+### From the UI
+
+Select a folder and click **Convert .7z to .zip**. Every `.7z` in that folder and its subfolders becomes a `.zip` next to it. Tick "Delete source after success" to remove the `.7z` files once converted (requires `ALLOW_SOURCE_DELETE=true`).
+
+### From the command line
+
+```bash
+npm run convert-7z -- /path/to/folder-or-file.7z [more paths...]
+# or
+node scripts/7z-to-zip.js [options] <file-or-folder>...
+```
+
+Options:
+
+- `--out-dir <dir>` write zips to one folder instead of next to each `.7z`
+- `--delete-source` delete each `.7z` after it converts successfully
+- `--overwrite` replace existing `.zip` files (default: skip them)
+- `--no-recursive` only scan the top level of folders
+- `--level <0-9>` zip compression level (default: `9`)
+- `--tmp-dir <dir>` where archives are extracted temporarily (default: system temp)
+- `--dry-run` list what would be converted
+
+The script exits with code `1` if any archive fails, so it can be used from cron or other automation. Inside the container:
+
+```bash
+docker compose exec zippergui npm run convert-7z -- /data
+```
 
 ## Configuration
 
@@ -129,6 +177,8 @@ Environment variables:
 - `ZIP_RETENTION_DAYS` (default: `7`)
 - `RETENTION_SCAN_MS` (default: `60000`)
 - `ALLOW_SOURCE_DELETE` (default: `false`)
+- `SEVEN_ZIP_BIN` (default: auto-detect `7zz`, `7z`, then `7za`)
+- `CONVERT_TMP_DIR` (default: `<ZIP_OUTPUT_DIR>/.convert-tmp`, where `.7z` files are extracted during conversion; cleared on startup)
 
 Compose-oriented variables (`.env`):
 
