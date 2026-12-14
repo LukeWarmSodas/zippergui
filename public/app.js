@@ -2,7 +2,10 @@ const folderTree = document.getElementById("folderTree");
 const refreshFoldersBtn = document.getElementById("refreshFolders");
 const startZipBtn = document.getElementById("startZip");
 const flattenFolderBtn = document.getElementById("flattenFolder");
-const convert7zBtn = document.getElementById("convert7z");
+const convertArchivesBtn = document.getElementById("convertArchives");
+const autoConvertEl = document.getElementById("autoConvert");
+const autoConvertDeleteSourceEl = document.getElementById("autoConvertDeleteSource");
+const autoConvertStatusEl = document.getElementById("autoConvertStatus");
 const statusText = document.getElementById("statusText");
 const refreshJobsBtn = document.getElementById("refreshJobs");
 const jobsList = document.getElementById("jobsList");
@@ -130,7 +133,9 @@ async function loadJobs() {
     const item = document.createElement("details");
     item.className = "job-item";
     const progress = getProgressPercent(job);
-    const isConvert = job.type === "convert-7z";
+    const isConvert = job.type === "convert" || job.type === "convert-7z";
+    const formatsLabel = (job.formats || ["7z"]).join("/");
+    const convertTag = isConvert ? `[${job.auto ? "auto " : ""}${formatsLabel}→zip] ` : "";
     const unit = isConvert ? "archives" : "entries";
     const progressLabel =
       job.totalEntries > 0 ? `${job.processedEntries}/${job.totalEntries} ${unit}` : "Preparing...";
@@ -147,7 +152,7 @@ async function loadJobs() {
       <summary class="job-summary">
         <div class="job-summary-top">
           <span class="mono">${job.id.slice(0, 8)}</span>
-          <span>${isConvert ? "[7z→zip] " : ""}${escapeHtml(job.sourceRelativePath)}</span>
+          <span>${convertTag}${escapeHtml(job.sourceRelativePath)}</span>
           ${formatStatus(job.status)}
           <span class="job-progress-text">${progress}%</span>
         </div>
@@ -209,7 +214,7 @@ async function startJob() {
   await loadJobs();
 }
 
-async function convert7z() {
+async function convertArchives() {
   const sourceRelativePath = selectedFolder;
   const deleteSourceAfterZip = deleteSourceAfterZipEl.checked;
   if (!sourceRelativePath) {
@@ -217,8 +222,8 @@ async function convert7z() {
     return;
   }
 
-  statusText.textContent = `Starting .7z conversion for "${sourceRelativePath}"...`;
-  const res = await fetch("/api/convert-7z", {
+  statusText.textContent = `Starting conversion for "${sourceRelativePath}"...`;
+  const res = await fetch("/api/convert", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sourceRelativePath, deleteSourceAfterZip })
@@ -269,8 +274,8 @@ startZipBtn.addEventListener("click", () => {
   });
 });
 
-convert7zBtn.addEventListener("click", () => {
-  convert7z().catch((err) => {
+convertArchivesBtn.addEventListener("click", () => {
+  convertArchives().catch((err) => {
     statusText.textContent = `Could not start conversion: ${err.message}`;
   });
 });
@@ -278,12 +283,72 @@ convert7zBtn.addEventListener("click", () => {
 fetch("/api/health")
   .then((res) => res.json())
   .then((data) => {
-    if (data.sevenZipAvailable === false) {
-      convert7zBtn.disabled = true;
-      convert7zBtn.title = "7-Zip is not installed on the server";
+    const formats = data.convertFormats || [];
+    if (formats.length === 0) {
+      convertArchivesBtn.disabled = true;
+      convertArchivesBtn.title = "7-Zip is not installed on the server";
+    } else if (!formats.includes("rar")) {
+      convertArchivesBtn.textContent = "Convert .7z to .zip";
+      convertArchivesBtn.title = "The server's 7-Zip has no RAR support, so only .7z files can be converted";
     }
   })
   .catch(() => {});
+
+function renderAutoConvert(s) {
+  autoConvertEl.checked = s.autoConvert;
+  autoConvertDeleteSourceEl.checked = s.autoConvertDeleteSource;
+  autoConvertEl.disabled = s.formats.length === 0;
+  autoConvertDeleteSourceEl.disabled = !s.deleteSourceAllowed;
+
+  const notes = [];
+  if (s.formats.length === 0) {
+    notes.push("7-Zip is not installed on the server, so auto-convert can't run.");
+  } else if (!s.formats.includes("rar")) {
+    notes.push("The server's 7-Zip has no RAR support, so only .7z files will be converted.");
+  }
+  if (!s.deleteSourceAllowed) {
+    notes.push("Deleting sources is disabled on the server (set ALLOW_SOURCE_DELETE=true to allow it).");
+  }
+  if (s.autoConvert) {
+    const every = Math.round(s.scanIntervalMs / 1000);
+    const wait = Math.round(s.minAgeMs / 1000);
+    notes.push(`On. Scans every ${every}s and waits until a file has been unchanged for ${wait}s.`);
+    if (s.lastScanAt) notes.push(`Last scan: ${new Date(s.lastScanAt).toLocaleTimeString()}.`);
+  }
+  if (s.lastError) notes.push(`Last error: ${s.lastError}`);
+  autoConvertStatusEl.textContent = notes.join(" ");
+}
+
+async function loadSettings() {
+  const res = await fetch("/api/settings");
+  const data = await res.json();
+  if (res.ok) renderAutoConvert(data.settings);
+}
+
+async function saveSettings(patch) {
+  const res = await fetch("/api/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch)
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    autoConvertStatusEl.textContent = `Failed to save: ${data.error || "Unknown error"}`;
+    await loadSettings();
+    return;
+  }
+  renderAutoConvert(data.settings);
+}
+
+autoConvertEl.addEventListener("change", () => {
+  saveSettings({ autoConvert: autoConvertEl.checked }).catch(() => {});
+});
+
+autoConvertDeleteSourceEl.addEventListener("change", () => {
+  saveSettings({ autoConvertDeleteSource: autoConvertDeleteSourceEl.checked }).catch(() => {});
+});
+
+loadSettings().catch(() => {});
 
 flattenFolderBtn.addEventListener("click", () => {
   flattenFolder().catch((err) => {
@@ -299,6 +364,7 @@ refreshJobsBtn.addEventListener("click", () => {
 
 setInterval(() => {
   loadJobs().catch(() => {});
+  loadSettings().catch(() => {});
 }, 3000);
 
 loadFolders().catch((err) => {

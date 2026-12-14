@@ -23,14 +23,32 @@
         <p class="selection">Selected: <span id="selectedFolder" class="selected-chip">(none)</span></p>
         <label class="checkbox-row">
           <input id="deleteSourceAfterZip" type="checkbox" />
-          Delete source after success (the folder for zip jobs, the .7z files for conversions)
+          Delete source after success (the folder for zip jobs, the .7z / .rar files for conversions)
         </label>
         <div class="actions-row">
           <button id="startZip" class="btn-primary">Start zip job</button>
-          <button id="convert7z" class="btn-secondary" title="Convert every .7z in the selected folder (and its subfolders) to a .zip next to it">Convert .7z to .zip</button>
+          <button id="convertArchives" class="btn-secondary" title="Convert every .7z and .rar in the selected folder (and its subfolders) to a .zip next to it">Convert .7z / .rar to .zip</button>
           <button id="flattenFolder" class="btn-secondary">Flatten folder</button>
           <p id="statusText" class="status-text"></p>
         </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Auto-convert</h2>
+        </div>
+        <p class="status-text">
+          Watches the data folder and converts new .7z and .rar files to .zip once they stop changing.
+        </p>
+        <label class="checkbox-row">
+          <input id="autoConvert" type="checkbox" />
+          Automatically convert .7z / .rar files to .zip
+        </label>
+        <label class="checkbox-row">
+          <input id="autoConvertDeleteSource" type="checkbox" />
+          Delete the .7z / .rar after it converts
+        </label>
+        <p id="autoConvertStatus" class="status-text"></p>
       </section>
 
       <section class="card">

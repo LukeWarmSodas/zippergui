@@ -14,7 +14,8 @@ Designed to run in Docker so you can mount a folder, pick subfolders from the UI
 - Persisted job history (`jobs.json`)
 - Optional zip retention cleanup (disabled in compose by default)
 - Download completed archives directly from the jobs table
-- Convert `.7z` archives to `.zip` (from the UI, the API, or a standalone script)
+- Convert `.7z` and `.rar` archives to `.zip` (from the UI, the API, or a standalone script)
+- Optional auto-convert: watch the data folder and convert new `.7z` / `.rar` files to `.zip` automatically, deleting the originals if you want
 
 ## Quick Start (Docker Compose)
 
@@ -114,45 +115,63 @@ Returns one job by ID.
 
 Cancels a `queued` or `running` job, deletes any partial zip output, and removes the job from history.
 
-### `POST /api/convert-7z`
+### `POST /api/convert`
 
-Starts a background job that converts every `.7z` file in a folder (and its subfolders) into a `.zip` with the same name, written next to the original. Existing `.zip` files are left alone and the archive is reported as skipped. Password-protected or damaged archives are reported as failed and left in place.
+Starts a background job that converts every `.7z` and `.rar` file in a folder (and its subfolders) into a `.zip` with the same name, written next to the original. Multi-volume sets (`name.part1.rar`, `name.rar` + `name.r00`, `name.7z.001`) are converted once from their first volume. Existing `.zip` files are left alone and the archive is reported as skipped. Password-protected, damaged or incomplete archives are reported as failed and left in place.
 
 Request body:
 
 ```json
 {
   "sourceRelativePath": "my-folder",
-  "deleteSourceAfterZip": false
+  "deleteSourceAfterZip": false,
+  "formats": ["7z", "rar"]
 }
 ```
 
-`deleteSourceAfterZip` deletes each `.7z` after it converts, and is honored only when `ALLOW_SOURCE_DELETE=true`. The job shows up in `GET /api/jobs` with `type: "convert-7z"` and an `outputs` list giving the result for each archive.
+`formats` is optional (default: every format the server's 7-Zip can handle). `deleteSourceAfterZip` deletes each archive (all its volumes) after it converts, and is honored only when `ALLOW_SOURCE_DELETE=true`. The job shows up in `GET /api/jobs` with `type: "convert"` and an `outputs` list giving the result for each archive.
+
+`POST /api/convert-7z` still works and converts only `.7z` files.
+
+### `GET /api/settings` / `PUT /api/settings`
+
+Reads or changes the auto-convert settings. `PUT` accepts `{ "autoConvert": true, "autoConvertDeleteSource": true }` (either field), saves them to `SETTINGS_PATH`, and returns the current settings plus status (`formats`, `deleteSourceAllowed`, `lastScanAt`, `lastError`).
 
 ### `GET /api/download/:file`
 
 Downloads a completed zip file.
 
-## 7z to zip conversion
+## 7z / RAR to zip conversion
 
-Extraction uses the 7-Zip command line tool. The Docker image installs it (`apk add 7zip`). For local development, install 7-Zip yourself (`7zz`, `7z` or `7za` on `PATH`), or point `SEVEN_ZIP_BIN` at the executable. Without it the UI's "Convert .7z to .zip" button is disabled.
+Extraction uses the 7-Zip command line tool. The Docker image installs the official static 7-Zip build (`7zz`), which includes RAR support; Alpine's own `7zip` package is built without RAR, so it isn't used. For local development, install 7-Zip yourself (`7zz`, `7z` or `7za` on `PATH`), or point `SEVEN_ZIP_BIN` at the executable. Some distro packages (Alpine, Debian) can't decode RAR. In that case only `.7z` is offered and the UI says so; the official builds from [7-zip.org](https://www.7-zip.org/) handle both.
 
 ### From the UI
 
-Select a folder and click **Convert .7z to .zip**. Every `.7z` in that folder and its subfolders becomes a `.zip` next to it. Tick "Delete source after success" to remove the `.7z` files once converted (requires `ALLOW_SOURCE_DELETE=true`).
+Select a folder and click **Convert .7z / .rar to .zip**. Every `.7z` and `.rar` in that folder and its subfolders becomes a `.zip` next to it. Tick "Delete source after success" to remove the archives once converted (requires `ALLOW_SOURCE_DELETE=true`).
+
+### Automatically
+
+Tick **Automatically convert .7z / .rar files to .zip** in the Auto-convert card (or set `AUTO_CONVERT=true`). The server then scans `ZIP_ROOT` every `AUTO_CONVERT_SCAN_MS` and converts each archive it finds, one at a time, each as its own job in the jobs list. Tick **Delete the .7z / .rar after it converts** (or set `AUTO_CONVERT_DELETE_SOURCE=true`) to remove the originals, including every volume of a multi-volume set. Deleting also needs `ALLOW_SOURCE_DELETE=true`.
+
+To avoid grabbing files that are still being copied or downloaded, an archive is only converted once its size and modification time haven't changed between two scans and it is at least `AUTO_CONVERT_MIN_AGE_MS` old. Archives that already have a `.zip` beside them are skipped. One that fails (password-protected, damaged, missing volumes) isn't retried until it changes, for example when a missing volume arrives.
+
+Settings changed in the UI are saved to `SETTINGS_PATH` and override the env vars on restart.
 
 ### From the command line
 
 ```bash
-npm run convert-7z -- /path/to/folder-or-file.7z [more paths...]
+npm run convert -- /path/to/folder-or-archive [more paths...]   # .7z and .rar
+npm run convert-7z -- /path/...                                 # .7z only
+npm run convert-rar -- /path/...                                # .rar only
 # or
-node scripts/7z-to-zip.js [options] <file-or-folder>...
+node scripts/archive-to-zip.js [options] <file-or-folder>...
 ```
 
 Options:
 
-- `--out-dir <dir>` write zips to one folder instead of next to each `.7z`
-- `--delete-source` delete each `.7z` after it converts successfully
+- `--formats <list>` `7z`, `rar` or `7z,rar` (default: both, if 7-Zip supports RAR)
+- `--out-dir <dir>` write zips to one folder instead of next to each archive
+- `--delete-source` delete each archive (all volumes) after it converts successfully
 - `--overwrite` replace existing `.zip` files (default: skip them)
 - `--no-recursive` only scan the top level of folders
 - `--level <0-9>` zip compression level (default: `9`)
@@ -162,7 +181,7 @@ Options:
 The script exits with code `1` if any archive fails, so it can be used from cron or other automation. Inside the container:
 
 ```bash
-docker compose exec zippergui npm run convert-7z -- /data
+docker compose exec zippergui npm run convert -- /data
 ```
 
 ## Configuration
@@ -178,7 +197,12 @@ Environment variables:
 - `RETENTION_SCAN_MS` (default: `60000`)
 - `ALLOW_SOURCE_DELETE` (default: `false`)
 - `SEVEN_ZIP_BIN` (default: auto-detect `7zz`, `7z`, then `7za`)
-- `CONVERT_TMP_DIR` (default: `<ZIP_OUTPUT_DIR>/.convert-tmp`, where `.7z` files are extracted during conversion; cleared on startup)
+- `CONVERT_TMP_DIR` (default: `<ZIP_OUTPUT_DIR>/.convert-tmp`, where archives are extracted during conversion; cleared on startup)
+- `AUTO_CONVERT` (default: `false`) turn auto-convert on at startup
+- `AUTO_CONVERT_DELETE_SOURCE` (default: `false`) delete archives after auto-convert (also needs `ALLOW_SOURCE_DELETE=true`)
+- `AUTO_CONVERT_SCAN_MS` (default: `60000`) how often auto-convert scans
+- `AUTO_CONVERT_MIN_AGE_MS` (default: `120000`) how long an archive must be unchanged before auto-convert touches it
+- `SETTINGS_PATH` (default: `<ZIP_OUTPUT_DIR>/settings.json`) where UI settings are saved
 
 Compose-oriented variables (`.env`):
 

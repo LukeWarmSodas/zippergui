@@ -5,7 +5,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "convert-7z": "node scripts/7z-to-zip.js"
+    "convert": "node scripts/archive-to-zip.js",
+    "convert-7z": "node scripts/archive-to-zip.js --formats 7z",
+    "convert-rar": "node scripts/archive-to-zip.js --formats rar"
   },
   "dependencies": {
     "archiver": "^7.0.1",
