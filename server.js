@@ -4,7 +4,16 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const archiver = require("archiver");
 const crypto = require("crypto");
-const { convert7zToZip, find7zFiles, findSevenZip } = require("./lib/convert7z");
+const {
+  FORMATS,
+  availableFormats,
+  archiveVolumes,
+  convertArchiveToZip,
+  describeArchive,
+  findArchives,
+  findSevenZip,
+  zipPathFor
+} = require("./lib/archiveToZip");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -16,6 +25,23 @@ const RETENTION_DAYS = Number(process.env.ZIP_RETENTION_DAYS || 7);
 const RETENTION_SCAN_MS = Number(process.env.RETENTION_SCAN_MS || 60_000);
 const ALLOW_SOURCE_DELETE = String(process.env.ALLOW_SOURCE_DELETE || "false").toLowerCase() === "true";
 const CONVERT_TMP_DIR = process.env.CONVERT_TMP_DIR || path.join(OUTPUT_DIR, ".convert-tmp");
+const SETTINGS_PATH = process.env.SETTINGS_PATH || path.join(OUTPUT_DIR, "settings.json");
+const AUTO_CONVERT_SCAN_MS = Number(process.env.AUTO_CONVERT_SCAN_MS || 60_000);
+// An archive must be unchanged (size and mtime) for this long before auto-convert touches it,
+// so files that are still being copied or downloaded are left alone.
+const AUTO_CONVERT_MIN_AGE_MS = Number(process.env.AUTO_CONVERT_MIN_AGE_MS || 120_000);
+
+function envFlag(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  return String(raw).toLowerCase() === "true";
+}
+
+// Defaults come from env vars; changes made in the UI are saved to SETTINGS_PATH and win.
+const settings = {
+  autoConvert: envFlag("AUTO_CONVERT", false),
+  autoConvertDeleteSource: envFlag("AUTO_CONVERT_DELETE_SOURCE", false)
+};
 
 const jobs = new Map();
 const activeJobs = new Map();
@@ -205,15 +231,18 @@ function toRootRelative(absPath) {
   return path.relative(ROOT_DIR, absPath).replaceAll("\\", "/");
 }
 
-// Converts every .7z under the job's folder (recursively) into a .zip next to it.
+// Converts archives into a .zip next to each one. The job's source is either a folder
+// (every matching archive under it, recursively) or a single archive file.
 async function runConvertJob(job) {
   const sourceAbs = safeResolve(ROOT_DIR, job.sourceRelativePath);
+  const formats = Array.isArray(job.formats) && job.formats.length ? job.formats : ["7z"];
   const controller = new AbortController();
   const active = { cancel: () => controller.abort(), done: null };
   activeJobs.set(job.id, active);
 
   const work = (async () => {
-    const archives = await find7zFiles(sourceAbs);
+    const sourceStats = await fsp.stat(sourceAbs);
+    const archives = sourceStats.isDirectory() ? await findArchives(sourceAbs, { formats }) : [sourceAbs];
     job.status = "running";
     job.startedAt = new Date().toISOString();
     job.totalEntries = archives.length;
@@ -223,7 +252,7 @@ async function runConvertJob(job) {
     await persistJobs();
 
     if (archives.length === 0) {
-      throw new Error("No .7z files found in this folder.");
+      throw new Error(`No ${formats.map((f) => `.${f}`).join(" or ")} files found in this folder.`);
     }
 
     const failures = [];
@@ -232,7 +261,7 @@ async function runConvertJob(job) {
       const entry = { source: toRootRelative(archive), output: null, status: "running", error: null };
       job.outputs.push(entry);
       try {
-        const result = await convert7zToZip(archive, {
+        const result = await convertArchiveToZip(archive, {
           tmpDir: CONVERT_TMP_DIR,
           deleteSource: job.deleteSourceAfterZip,
           signal: controller.signal,
@@ -325,6 +354,7 @@ async function shutdownGracefully(signal) {
     return;
   }
   shuttingDown = true;
+  if (autoState.timer) clearTimeout(autoState.timer);
   console.log(`Received ${signal}. Stopping active zip jobs before shutdown...`);
 
   const targets = [...jobs.values()].filter((job) => job.status === "running" || job.status === "queued");
@@ -367,7 +397,13 @@ async function applyRetention() {
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, rootDir: ROOT_DIR, outputDir: OUTPUT_DIR, sevenZipAvailable: Boolean(findSevenZip()) });
+  res.json({
+    ok: true,
+    rootDir: ROOT_DIR,
+    outputDir: OUTPUT_DIR,
+    sevenZipAvailable: Boolean(findSevenZip()),
+    convertFormats: availableFormats()
+  });
 });
 
 app.get("/api/folders", async (_req, res) => {
@@ -456,14 +492,38 @@ app.get("/api/download/:file", (req, res) => {
   return res.download(filePath);
 });
 
-app.post("/api/convert-7z", async (req, res) => {
+function startConvertJob(job) {
+  jobs.set(job.id, job);
+  const run = runConvertJob(job).catch((err) => {
+    if (job.status === "cancelled") {
+      return;
+    }
+    job.status = "failed";
+    job.finishedAt = new Date().toISOString();
+    job.error = err.message;
+    persistJobs().catch(() => {});
+  });
+  return run;
+}
+
+async function handleConvertRequest(req, res, defaultFormats) {
   const sourceRelativePath = (req.body?.sourceRelativePath || "").trim();
   const deleteSource = Boolean(req.body?.deleteSourceAfterZip) && ALLOW_SOURCE_DELETE;
+  const requested = Array.isArray(req.body?.formats) ? req.body.formats.map((f) => String(f).toLowerCase()) : defaultFormats;
   if (!sourceRelativePath) {
     return res.status(400).json({ error: "sourceRelativePath is required." });
   }
   if (!findSevenZip()) {
     return res.status(500).json({ error: "7-Zip is not installed on the server (need 7zz, 7z or 7za, or SEVEN_ZIP_BIN)." });
+  }
+  const unknown = requested.filter((f) => !FORMATS.includes(f));
+  if (unknown.length || requested.length === 0) {
+    return res.status(400).json({ error: `formats must be a list containing ${FORMATS.join(" and/or ")}.` });
+  }
+  const supported = availableFormats();
+  const formats = requested.filter((f) => supported.includes(f));
+  if (formats.length === 0) {
+    return res.status(500).json({ error: "The installed 7-Zip has no RAR support. Use an official 7-Zip build (7zz)." });
   }
 
   let sourceAbs;
@@ -482,21 +542,36 @@ app.post("/api/convert-7z", async (req, res) => {
     return res.status(404).json({ error: "Directory does not exist." });
   }
 
-  const job = makeJob(sourceRelativePath, deleteSource, "convert-7z");
-  jobs.set(job.id, job);
+  const job = makeJob(sourceRelativePath, deleteSource, "convert");
+  job.formats = formats;
+  startConvertJob(job);
   await persistJobs();
-
-  runConvertJob(job).catch((err) => {
-    if (job.status === "cancelled") {
-      return;
-    }
-    job.status = "failed";
-    job.finishedAt = new Date().toISOString();
-    job.error = err.message;
-    persistJobs().catch(() => {});
-  });
-
   return res.status(202).json({ job });
+}
+
+// Converts .7z and/or .rar files. Body: { sourceRelativePath, deleteSourceAfterZip, formats: ["7z", "rar"] }
+app.post("/api/convert", (req, res) => handleConvertRequest(req, res, availableFormats()));
+
+// Kept for compatibility: converts only .7z files.
+app.post("/api/convert-7z", (req, res) => handleConvertRequest(req, res, ["7z"]));
+
+app.get("/api/settings", (_req, res) => {
+  res.json({ settings: getSettingsView() });
+});
+
+app.put("/api/settings", async (req, res) => {
+  const body = req.body || {};
+  if ("autoConvert" in body) settings.autoConvert = Boolean(body.autoConvert);
+  if ("autoConvertDeleteSource" in body) settings.autoConvertDeleteSource = Boolean(body.autoConvertDeleteSource);
+  try {
+    await persistSettings();
+  } catch (err) {
+    return res.status(500).json({ error: `Failed to save settings: ${err.message}` });
+  }
+  if (settings.autoConvert) {
+    scheduleAutoConvertScan(1000);
+  }
+  return res.json({ settings: getSettingsView() });
 });
 
 app.post("/api/flatten", async (req, res) => {
@@ -562,11 +637,154 @@ app.post("/api/flatten", async (req, res) => {
   return res.json({ movedFile: fileName, fromFolder: sourceRelativePath });
 });
 
+// ---- Auto-convert -------------------------------------------------------------
+// When enabled, ZIP_ROOT is scanned every AUTO_CONVERT_SCAN_MS for .7z/.rar files.
+// Each archive that has stopped changing gets converted to a .zip next to it (one
+// at a time, each as its own job), and the archive is deleted afterwards if
+// "delete source" is on and ALLOW_SOURCE_DELETE=true.
+
+const autoState = {
+  seen: new Map(), // archive path -> signature from the previous scan
+  failed: new Map(), // archive path -> signature when it failed (retried only once it changes)
+  timer: null,
+  scanning: false,
+  lastScanAt: null,
+  lastError: null
+};
+
+function getSettingsView() {
+  return {
+    autoConvert: settings.autoConvert,
+    autoConvertDeleteSource: settings.autoConvertDeleteSource,
+    deleteSourceAllowed: ALLOW_SOURCE_DELETE,
+    formats: availableFormats(),
+    sevenZipAvailable: Boolean(findSevenZip()),
+    scanIntervalMs: AUTO_CONVERT_SCAN_MS,
+    minAgeMs: AUTO_CONVERT_MIN_AGE_MS,
+    lastScanAt: autoState.lastScanAt,
+    lastError: autoState.lastError
+  };
+}
+
+async function loadSettings() {
+  try {
+    const parsed = JSON.parse(await fsp.readFile(SETTINGS_PATH, "utf8"));
+    if (typeof parsed.autoConvert === "boolean") settings.autoConvert = parsed.autoConvert;
+    if (typeof parsed.autoConvertDeleteSource === "boolean") settings.autoConvertDeleteSource = parsed.autoConvertDeleteSource;
+  } catch (err) {
+    if (err.code !== "ENOENT") {
+      console.error("Failed to load settings:", err.message);
+    }
+  }
+}
+
+async function persistSettings() {
+  await ensureDir(path.dirname(SETTINGS_PATH));
+  await fsp.writeFile(SETTINGS_PATH, JSON.stringify(settings, null, 2), "utf8");
+}
+
+// size + mtime of every volume, so a file that is still being written (or a
+// multi-volume set that is still growing) looks different on each scan.
+async function archiveSignature(archivePath) {
+  const volumes = await archiveVolumes(archivePath);
+  let newestMtime = 0;
+  const parts = [];
+  for (const volume of volumes) {
+    const stat = await fsp.stat(volume);
+    newestMtime = Math.max(newestMtime, stat.mtimeMs);
+    parts.push(`${path.basename(volume)}:${stat.size}:${stat.mtimeMs}`);
+  }
+  return { signature: parts.join("|"), newestMtime };
+}
+
+function isArchiveBusy(relativePath) {
+  for (const job of jobs.values()) {
+    if (job.status !== "running" && job.status !== "queued") continue;
+    if (job.sourceRelativePath === relativePath) return true;
+    if (job.outputs?.some((o) => o.source === relativePath && o.status === "running")) return true;
+  }
+  return false;
+}
+
+async function runAutoConvertScan() {
+  if (!settings.autoConvert || shuttingDown || autoState.scanning) return;
+  const formats = availableFormats();
+  if (formats.length === 0) {
+    autoState.lastError = "7-Zip is not installed, so nothing can be converted.";
+    return;
+  }
+
+  autoState.scanning = true;
+  try {
+    const archives = await findArchives(ROOT_DIR, { formats });
+    const previous = autoState.seen;
+    autoState.seen = new Map();
+
+    for (const archive of archives) {
+      if (!settings.autoConvert || shuttingDown) break;
+      let sig;
+      try {
+        sig = await archiveSignature(archive);
+      } catch {
+        continue; // vanished mid-scan
+      }
+      autoState.seen.set(archive, sig.signature);
+
+      const stable = previous.get(archive) === sig.signature && Date.now() - sig.newestMtime >= AUTO_CONVERT_MIN_AGE_MS;
+      if (!stable) continue;
+      if (autoState.failed.get(archive) === sig.signature) continue;
+
+      const relativePath = toRootRelative(archive);
+      if (isArchiveBusy(relativePath)) continue;
+      try {
+        await fsp.access(zipPathFor(archive));
+        continue; // a zip with that name is already there
+      } catch {}
+
+      const info = describeArchive(path.basename(archive));
+      const job = makeJob(relativePath, settings.autoConvertDeleteSource && ALLOW_SOURCE_DELETE, "convert");
+      job.formats = [info.format];
+      job.auto = true;
+      await startConvertJob(job);
+
+      if (job.status === "failed") {
+        autoState.failed.set(archive, sig.signature);
+        console.error(`[auto-convert] ${relativePath} failed: ${job.error}`);
+      } else if (job.status === "completed") {
+        autoState.failed.delete(archive);
+        console.log(`[auto-convert] converted ${relativePath}`);
+      }
+    }
+
+    for (const key of autoState.failed.keys()) {
+      if (!autoState.seen.has(key)) autoState.failed.delete(key);
+    }
+    autoState.lastError = null;
+  } catch (err) {
+    autoState.lastError = err.message;
+    console.error("[auto-convert] scan failed:", err.message);
+  } finally {
+    autoState.scanning = false;
+    autoState.lastScanAt = new Date().toISOString();
+  }
+}
+
+function scheduleAutoConvertScan(delayMs = AUTO_CONVERT_SCAN_MS) {
+  if (autoState.timer) clearTimeout(autoState.timer);
+  autoState.timer = null;
+  if (!settings.autoConvert || shuttingDown) return;
+  autoState.timer = setTimeout(() => {
+    autoState.timer = null;
+    runAutoConvertScan().finally(() => scheduleAutoConvertScan());
+  }, delayMs);
+}
+
 async function start() {
   await ensureDir(ROOT_DIR);
   await ensureDir(OUTPUT_DIR);
   await fsp.rm(CONVERT_TMP_DIR, { recursive: true, force: true }).catch(() => {});
   await loadPersistedJobs();
+  await loadSettings();
   await applyRetention();
   setInterval(() => {
     applyRetention().catch((err) => {
@@ -579,7 +797,10 @@ async function start() {
     console.log(`Source root: ${ROOT_DIR}`);
     console.log(`Zip output: ${OUTPUT_DIR}`);
     console.log(`Allow source deletion: ${ALLOW_SOURCE_DELETE}`);
-    console.log(`7-Zip for .7z conversion: ${findSevenZip() || "not found (conversion disabled)"}`);
+    const formats = availableFormats();
+    console.log(`7-Zip: ${findSevenZip() || "not found"} (can convert: ${formats.length ? formats.join(", ") : "nothing"})`);
+    console.log(`Auto-convert: ${settings.autoConvert ? "on" : "off"}`);
+    scheduleAutoConvertScan(5000);
   });
 }
 
