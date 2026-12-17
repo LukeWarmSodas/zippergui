@@ -138,7 +138,7 @@ Cancels a `queued` or `running` job, deletes any partial zip output, and removes
 
 ### `POST /api/convert`
 
-Starts a background job that converts every `.7z` and `.rar` file in a folder (and its subfolders) into a `.zip` with the same name, written next to the original. Multi-volume sets (`name.part1.rar`, `name.rar` + `name.r00`, `name.7z.001`) are converted once from their first volume. Existing `.zip` files are left alone and the archive is reported as skipped. Password-protected, damaged or incomplete archives are reported as failed and left in place.
+Starts a background job that converts every `.7z` and `.rar` file in a folder (and its subfolders) into a `.zip` with the same name, written next to the original. Use `"."` as `sourceRelativePath` to scan all of `ZIP_ROOT`. Multi-volume sets (`name.part1.rar`, `name.rar` + `name.r00`, `name.7z.001`) are converted once from their first volume. Existing `.zip` files are left alone and the archive is reported as skipped. Password-protected, damaged or incomplete archives are reported as failed and left in place.
 
 Request body:
 

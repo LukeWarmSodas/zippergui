@@ -11,6 +11,8 @@ const deleteJoinText = deleteJoinRow.querySelector("small");
 const conversionDialog = document.getElementById("conversionDialog");
 let selectedFolder = "";
 let splitGroups = [];
+let conversionSourceRelativePath = ".";
+let conversionScopeLabel = "mounted data root";
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -128,10 +130,9 @@ async function startJob() {
 }
 
 async function convertArchives() {
-  if (!selectedFolder) { statusText.textContent = "Pick a folder first."; return; }
-  const sourceRelativePath = selectedFolder;
+  const sourceRelativePath = conversionSourceRelativePath;
   const password = document.getElementById("conversionPassword").value;
-  statusText.textContent = `Converting archives in “${sourceRelativePath}”…`;
+  statusText.textContent = `Converting archives in ${conversionScopeLabel}…`;
   const res = await fetch("/api/convert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourceRelativePath, deleteSourceAfterZip: document.getElementById("deleteSourceAfterZip").checked, password }) });
   const data = await res.json();
   if (!res.ok) { document.getElementById("conversionError").textContent = data.error || "Could not start archive conversion."; return; }
@@ -142,8 +143,9 @@ async function convertArchives() {
 }
 
 function openConversion() {
-  if (!selectedFolder) { statusText.textContent = "Pick a folder first."; return; }
-  document.getElementById("conversionFolder").textContent = selectedFolder;
+  conversionSourceRelativePath = selectedFolder || ".";
+  conversionScopeLabel = selectedFolder ? `“${selectedFolder}”` : "the mounted data root";
+  document.getElementById("conversionFolder").textContent = selectedFolder || "mounted data root";
   document.getElementById("conversionError").textContent = "";
   document.getElementById("conversionPassword").value = "";
   if (typeof conversionDialog.showModal === "function") conversionDialog.showModal();
