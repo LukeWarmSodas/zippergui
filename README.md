@@ -102,11 +102,12 @@ Request body:
 ```json
 {
   "relativePaths": ["backups/backup.7z.001", "backups/backup.7z.002"],
-  "deleteSourceAfterJoin": false
+  "deleteSourceAfterJoin": false,
+  "password": ""
 }
 ```
 
-Source parts are deleted only when `ALLOW_SOURCE_DELETE=true` and the joined output has been saved successfully.
+Joining is a byte concatenation and does not need a password. If `password` is provided, the completed archive is verified with 7-Zip before saving. Source parts are deleted only when `ALLOW_SOURCE_DELETE=true` and the joined output has been saved successfully.
 
 ### `POST /api/jobs`
 
@@ -145,11 +146,12 @@ Request body:
 {
   "sourceRelativePath": "my-folder",
   "deleteSourceAfterZip": false,
+  "password": "",
   "formats": ["7z", "rar"]
 }
 ```
 
-`formats` is optional (default: every format the server's 7-Zip can handle). `deleteSourceAfterZip` deletes each archive (all its volumes) after it converts, and is honored only when `ALLOW_SOURCE_DELETE=true`. The job shows up in `GET /api/jobs` with `type: "convert"` and an `outputs` list giving the result for each archive.
+`formats` is optional (default: every format the server's 7-Zip can handle). `password` is optional and is used only for this conversion request; it is not persisted with the job. `deleteSourceAfterZip` deletes each archive (all its volumes) after it converts, and is honored only when `ALLOW_SOURCE_DELETE=true`. The job shows up in `GET /api/jobs` with `type: "convert"` and an `outputs` list giving the result for each archive.
 
 `POST /api/convert-7z` still works and converts only `.7z` files.
 
@@ -171,7 +173,7 @@ Select a folder and click **Convert .7z / .rar to .zip**. Every `.7z` and `.rar`
 
 ### Automatically
 
-Tick **Automatically convert .7z / .rar files to .zip** in the Auto-convert card (or set `AUTO_CONVERT=true`). The server then scans `ZIP_ROOT` every `AUTO_CONVERT_SCAN_MS` and converts each archive it finds, one at a time, each as its own job in the jobs list. Tick **Delete the .7z / .rar after it converts** (or set `AUTO_CONVERT_DELETE_SOURCE=true`) to remove the originals, including every volume of a multi-volume set. Deleting also needs `ALLOW_SOURCE_DELETE=true`.
+Tick **Automatically convert .7z / .rar files to .zip** in the Auto-convert card (or set `AUTO_CONVERT=true`). The server then scans `ZIP_ROOT` every `AUTO_CONVERT_SCAN_MS` and converts each archive it finds, one at a time, each as its own job in the jobs list. Numbered `.001`, `.002` volume files are excluded from auto-convert; use the split joiner for those. Auto-convert runs without a password, so password-protected archives need manual conversion from the UI. Tick **Delete the .7z / .rar after it converts** (or set `AUTO_CONVERT_DELETE_SOURCE=true`) to remove the originals, including every volume of a multi-volume set. Deleting also needs `ALLOW_SOURCE_DELETE=true`.
 
 To avoid grabbing files that are still being copied or downloaded, an archive is only converted once its size and modification time haven't changed between two scans and it is at least `AUTO_CONVERT_MIN_AGE_MS` old. Archives that already have a `.zip` beside them are skipped. One that fails (password-protected, damaged, missing volumes) isn't retried until it changes, for example when a missing volume arrives.
 

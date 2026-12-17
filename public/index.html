@@ -7,8 +7,8 @@
     <title>Ziproom · Archive desk</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css?v=3" />
   </head>
   <body>
     <main class="container">
@@ -47,13 +47,22 @@
 
     <dialog id="joinerDialog" class="joiner-dialog">
       <div class="dialog-shell"><div class="dialog-top"><div><p class="eyebrow">02 / REASSEMBLE</p><h2>Split ZIP joiner</h2></div><button id="closeJoiner" class="icon-button" aria-label="Close joiner">×</button></div>
-        <p class="dialog-copy">Choose a split archive to reassemble. We’ll join its numbered parts in order and save the finished file beside them.</p>
+        <p class="dialog-copy">Choose a set to reassemble. Parts are joined in order; if it’s password-protected, enter the password below and we’ll verify the finished archive before saving it.</p>
         <div class="dialog-toolbar"><span id="splitCount">Looking for split archives…</span><button id="refreshSplits" class="text-button">Rescan ↻</button></div>
         <div id="splitList" class="split-list"></div>
+        <label class="password-field"><span>ARCHIVE PASSWORD <small>Optional · used to verify after joining</small></span><input id="joinPassword" type="password" autocomplete="new-password" placeholder="Leave empty if the archive is not protected" /></label>
         <label id="deleteJoinRow" class="checkbox-row delete-join-row"><input id="deleteSourceAfterJoin" type="checkbox" /><span><strong>Delete the source parts after joining</strong><small>Only removes parts after the joined file is saved.</small></span></label>
         <div class="dialog-actions"><button id="cancelJoiner" class="btn-quiet">Cancel</button><button id="joinSelected" class="btn-primary">Join selected parts <span>↗</span></button></div>
       </div>
     </dialog>
-    <script src="/app.js"></script>
+    <dialog id="conversionDialog" class="joiner-dialog">
+      <div class="dialog-shell"><div class="dialog-top"><div><p class="eyebrow">03 / CONVERT</p><h2>Convert archives</h2></div><button id="closeConversion" class="icon-button" aria-label="Close conversion dialog">×</button></div>
+        <p class="dialog-copy">Convert .7z and .rar files inside <strong id="conversionFolder"></strong> into ZIP files. Enter a password if the archives are protected; the password is used for this run only.</p>
+        <label class="password-field"><span>ARCHIVE PASSWORD <small>Optional · leave empty if not protected</small></span><input id="conversionPassword" type="password" autocomplete="new-password" placeholder="Enter archive password" /></label>
+        <p id="conversionError" class="status-text" role="status"></p>
+        <div class="dialog-actions"><button id="cancelConversion" class="btn-quiet">Cancel</button><button id="startConversion" class="btn-primary">Start conversion <span>↗</span></button></div>
+      </div>
+    </dialog>
+    <script src="/app.js?v=3"></script>
   </body>
 </html>

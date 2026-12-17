@@ -8,6 +8,7 @@ const splitCount = document.getElementById("splitCount");
 const deleteJoinRow = document.getElementById("deleteJoinRow");
 const deleteJoinCheckbox = document.getElementById("deleteSourceAfterJoin");
 const deleteJoinText = deleteJoinRow.querySelector("small");
+const conversionDialog = document.getElementById("conversionDialog");
 let selectedFolder = "";
 let splitGroups = [];
 
@@ -128,12 +129,32 @@ async function startJob() {
 
 async function convertArchives() {
   if (!selectedFolder) { statusText.textContent = "Pick a folder first."; return; }
-  statusText.textContent = `Converting archives in “${selectedFolder}”…`;
-  const res = await fetch("/api/convert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourceRelativePath: selectedFolder, deleteSourceAfterZip: document.getElementById("deleteSourceAfterZip").checked }) });
+  const sourceRelativePath = selectedFolder;
+  const password = document.getElementById("conversionPassword").value;
+  statusText.textContent = `Converting archives in “${sourceRelativePath}”…`;
+  const res = await fetch("/api/convert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourceRelativePath, deleteSourceAfterZip: document.getElementById("deleteSourceAfterZip").checked, password }) });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Could not start archive conversion.");
+  if (!res.ok) { document.getElementById("conversionError").textContent = data.error || "Could not start archive conversion."; return; }
+  document.getElementById("conversionPassword").value = "";
+  closeConversion();
   statusText.textContent = `Conversion started · job ${data.job.id.slice(0, 8)}`;
   await loadJobs();
+}
+
+function openConversion() {
+  if (!selectedFolder) { statusText.textContent = "Pick a folder first."; return; }
+  document.getElementById("conversionFolder").textContent = selectedFolder;
+  document.getElementById("conversionError").textContent = "";
+  document.getElementById("conversionPassword").value = "";
+  if (typeof conversionDialog.showModal === "function") conversionDialog.showModal();
+  else conversionDialog.setAttribute("open", "");
+  document.getElementById("conversionPassword").focus();
+}
+
+function closeConversion() {
+  if (typeof conversionDialog.close === "function" && conversionDialog.open) conversionDialog.close();
+  else conversionDialog.removeAttribute("open");
+  document.getElementById("conversionPassword").value = "";
 }
 
 function renderAutoConvert(settings) {
@@ -218,11 +239,12 @@ async function joinSelected() {
   button.disabled = true;
   button.textContent = "Joining parts…";
   try {
-    const res = await fetch("/api/split-archives/join", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ relativePaths: group.parts.map((part) => part.relativePath), deleteSourceAfterJoin: deleteJoinCheckbox.checked }) });
+    const res = await fetch("/api/split-archives/join", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ relativePaths: group.parts.map((part) => part.relativePath), deleteSourceAfterJoin: deleteJoinCheckbox.checked, password: document.getElementById("joinPassword").value }) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Could not join archive.");
     statusText.textContent = data.deletionWarning || `Joined ${data.outputRelativePath} from ${data.joinedParts} parts${data.deletedSources ? " · source parts deleted" : ""}.`;
-    joinerDialog.close();
+    closeJoiner();
+    document.getElementById("joinPassword").value = "";
     await loadSplitArchives();
   } catch (err) {
     splitCount.textContent = err.message;
@@ -236,12 +258,29 @@ document.getElementById("refreshFolders").addEventListener("click", () => loadFo
 document.getElementById("startZip").addEventListener("click", () => startJob().catch((err) => { statusText.textContent = `Could not pack folder · ${err.message}`; }));
 document.getElementById("flattenFolder").addEventListener("click", () => flattenFolder().catch((err) => { statusText.textContent = `Could not move archive · ${err.message}`; }));
 document.getElementById("refreshJobs").addEventListener("click", () => loadJobs().catch((err) => { statusText.textContent = `Could not refresh jobs · ${err.message}`; }));
-document.getElementById("convertArchives").addEventListener("click", () => convertArchives().catch((err) => { statusText.textContent = `Conversion failed · ${err.message}`; }));
+document.getElementById("convertArchives").addEventListener("click", openConversion);
+document.getElementById("closeConversion").addEventListener("click", closeConversion);
+document.getElementById("cancelConversion").addEventListener("click", closeConversion);
+document.getElementById("startConversion").addEventListener("click", () => convertArchives().catch((err) => { document.getElementById("conversionError").textContent = err.message; }));
 document.getElementById("autoConvert").addEventListener("change", (event) => saveSettings({ autoConvert: event.target.checked }).catch((err) => { document.getElementById("autoConvertStatus").textContent = err.message; }));
 document.getElementById("autoConvertDeleteSource").addEventListener("change", (event) => saveSettings({ autoConvertDeleteSource: event.target.checked }).catch((err) => { document.getElementById("autoConvertStatus").textContent = err.message; }));
-document.getElementById("openJoiner").addEventListener("click", () => { joinerDialog.showModal(); loadSplitArchives().catch((err) => { splitList.textContent = err.message; splitCount.textContent = "Scan failed"; }); });
-document.getElementById("closeJoiner").addEventListener("click", () => joinerDialog.close());
-document.getElementById("cancelJoiner").addEventListener("click", () => joinerDialog.close());
+function openJoiner() {
+  try {
+    if (typeof joinerDialog.showModal === "function") joinerDialog.showModal();
+    else joinerDialog.setAttribute("open", "");
+  } catch (_err) {
+    joinerDialog.setAttribute("open", "");
+  }
+  loadSplitArchives().catch((err) => { splitList.textContent = err.message; splitCount.textContent = "Scan failed"; });
+}
+function closeJoiner() {
+  if (typeof joinerDialog.close === "function" && joinerDialog.open) joinerDialog.close();
+  else joinerDialog.removeAttribute("open");
+  document.getElementById("joinPassword").value = "";
+}
+document.getElementById("openJoiner").addEventListener("click", openJoiner);
+document.getElementById("closeJoiner").addEventListener("click", closeJoiner);
+document.getElementById("cancelJoiner").addEventListener("click", closeJoiner);
 document.getElementById("refreshSplits").addEventListener("click", () => loadSplitArchives().catch((err) => { splitList.textContent = err.message; splitCount.textContent = "Scan failed"; }));
 document.getElementById("joinSelected").addEventListener("click", joinSelected);
 jobsList.addEventListener("click", async (event) => {

@@ -13,6 +13,7 @@ const {
   describeArchive,
   findArchives,
   findSevenZip,
+  testArchivePassword,
   zipPathFor
 } = require("./lib/archiveToZip");
 
@@ -275,7 +276,7 @@ function toRootRelative(absPath) {
 
 // Converts archives into a .zip next to each one. The job's source is either a folder
 // (every matching archive under it, recursively) or a single archive file.
-async function runConvertJob(job) {
+async function runConvertJob(job, password) {
   const sourceAbs = safeResolve(ROOT_DIR, job.sourceRelativePath);
   const formats = Array.isArray(job.formats) && job.formats.length ? job.formats : ["7z"];
   const controller = new AbortController();
@@ -307,6 +308,7 @@ async function runConvertJob(job) {
           tmpDir: CONVERT_TMP_DIR,
           deleteSource: job.deleteSourceAfterZip,
           signal: controller.signal,
+          password,
           onProgress: ({ phase, percent }) => {
             const within = phase === "extract" ? percent / 2 : 50 + percent / 2;
             job.progressPercent = Math.min(99, Math.floor(((index + within / 100) / archives.length) * 100));
@@ -471,6 +473,7 @@ app.post("/api/split-archives/join", async (req, res) => {
   try { parts = validateSplitParts(req.body?.relativePaths); }
   catch (err) { return res.status(400).json({ error: err.message }); }
   const deleteSourceAfterJoin = Boolean(req.body?.deleteSourceAfterJoin) && ALLOW_SOURCE_DELETE;
+  const password = typeof req.body?.password === "string" ? req.body.password.slice(0, 1024) : "";
   const outputPath = path.join(parts[0].directory, parts[0].base);
   const tempPath = `${outputPath}.${crypto.randomUUID()}.joining`;
   try {
@@ -484,6 +487,7 @@ app.post("/api/split-archives/join", async (req, res) => {
     for (const part of parts) await pipeline(fs.createReadStream(part.absolute), output, { end: false });
     output.end();
     await new Promise((resolve, reject) => { output.once("close", resolve); output.once("error", reject); });
+    if (password) await testArchivePassword(tempPath, password);
     await fsp.rename(tempPath, outputPath);
     let deletedSources = false;
     let deletionWarning = null;
@@ -575,9 +579,9 @@ app.get("/api/download/:file", (req, res) => {
   return res.download(filePath);
 });
 
-function startConvertJob(job) {
+function startConvertJob(job, password = "") {
   jobs.set(job.id, job);
-  const run = runConvertJob(job).catch((err) => {
+  const run = runConvertJob(job, password).catch((err) => {
     if (job.status === "cancelled") {
       return;
     }
@@ -592,6 +596,7 @@ function startConvertJob(job) {
 async function handleConvertRequest(req, res, defaultFormats) {
   const sourceRelativePath = (req.body?.sourceRelativePath || "").trim();
   const deleteSource = Boolean(req.body?.deleteSourceAfterZip) && ALLOW_SOURCE_DELETE;
+  const password = typeof req.body?.password === "string" ? req.body.password.slice(0, 1024) : "";
   const requested = Array.isArray(req.body?.formats) ? req.body.formats.map((f) => String(f).toLowerCase()) : defaultFormats;
   if (!sourceRelativePath) {
     return res.status(400).json({ error: "sourceRelativePath is required." });
@@ -627,7 +632,7 @@ async function handleConvertRequest(req, res, defaultFormats) {
 
   const job = makeJob(sourceRelativePath, deleteSource, "convert");
   job.formats = formats;
-  startConvertJob(job);
+  startConvertJob(job, password);
   await persistJobs();
   return res.status(202).json({ job });
 }
@@ -799,7 +804,11 @@ async function runAutoConvertScan() {
 
   autoState.scanning = true;
   try {
-    const archives = await findArchives(ROOT_DIR, { formats });
+    // Numbered 7-Zip volumes (archive.7z.001, .002, ...) are joined by the
+    // split archive tool. Feeding each first volume to auto-convert can fail
+    // while the set is incomplete or still being copied, so keep them out.
+    const archives = (await findArchives(ROOT_DIR, { formats }))
+      .filter((archive) => !/\.\d{3,}$/.test(path.basename(archive)));
     const previous = autoState.seen;
     autoState.seen = new Map();
 
