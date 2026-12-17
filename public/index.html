@@ -3,62 +3,57 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Zipper GUI</title>
+    <meta name="theme-color" content="#111318" />
+    <title>Ziproom · Archive desk</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <main class="container">
-      <header class="hero">
-        <h1>Zipper GUI</h1>
-        <p class="subtitle">Select folders, queue background zips, and download artifacts.</p>
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="Ziproom home"><span class="brand-mark">Z</span><span>ziproom<span class="brand-dot">.</span></span></a>
+        <div class="topbar-note"><span class="live-dot"></span> LOCAL ARCHIVE DESK</div>
       </header>
 
-      <section class="card">
-        <div class="card-header">
-          <h2>Folder Selection</h2>
-          <button id="refreshFolders" class="btn-secondary">Refresh folders</button>
-        </div>
-        <label>Folder under mounted data root</label>
-        <div id="folderTree" class="folder-tree"></div>
-        <p class="selection">Selected: <span id="selectedFolder" class="selected-chip">(none)</span></p>
-        <label class="checkbox-row">
-          <input id="deleteSourceAfterZip" type="checkbox" />
-          Delete source after success (the folder for zip jobs, the .7z / .rar files for conversions)
-        </label>
-        <div class="actions-row">
-          <button id="startZip" class="btn-primary">Start zip job</button>
-          <button id="convertArchives" class="btn-secondary" title="Convert every .7z and .rar in the selected folder (and its subfolders) to a .zip next to it">Convert .7z / .rar to .zip</button>
-          <button id="flattenFolder" class="btn-secondary">Flatten folder</button>
-          <p id="statusText" class="status-text"></p>
-        </div>
+      <section class="hero">
+        <div><p class="eyebrow">FILE WORKSPACE / 01</p><h1>Make room for<br /><span>what matters.</span></h1><p class="subtitle">Pack a folder, bring split archives back together, and keep your workspace tidy.</p></div>
+        <div class="hero-stamp"><span>ZIP</span><span class="stamp-line"></span><span>UNZIP</span><span class="stamp-line"></span><span>REPEAT</span></div>
       </section>
 
-      <section class="card">
-        <div class="card-header">
-          <h2>Auto-convert</h2>
-        </div>
-        <p class="status-text">
-          Watches the data folder and converts new .7z and .rar files to .zip once they stop changing.
-        </p>
-        <label class="checkbox-row">
-          <input id="autoConvert" type="checkbox" />
-          Automatically convert .7z / .rar files to .zip
-        </label>
-        <label class="checkbox-row">
-          <input id="autoConvertDeleteSource" type="checkbox" />
-          Delete the .7z / .rar after it converts
-        </label>
-        <p id="autoConvertStatus" class="status-text"></p>
+      <section class="tool-grid" aria-label="Archive tools">
+        <article class="card browser-card">
+          <div class="card-header"><div><p class="eyebrow">01 / CREATE</p><h2>Folder browser</h2></div><button id="refreshFolders" class="icon-button" aria-label="Refresh folders" title="Refresh folders">↻</button></div>
+          <p class="card-copy">Choose a folder to bundle into a downloadable ZIP.</p>
+          <label class="field-label" for="folderTree">YOUR FOLDERS</label>
+          <div id="folderTree" class="folder-tree"></div>
+          <div class="selected-line"><span>Selected folder</span><span id="selectedFolder" class="selected-chip">None yet</span></div>
+          <label class="checkbox-row"><input id="deleteSourceAfterZip" type="checkbox" /><span><strong>Clear folder after packing</strong><small>Remove the source only after the ZIP succeeds.</small></span></label>
+          <div class="action-stack"><button id="startZip" class="btn-primary"><span>Pack folder</span><span>↗</span></button><button id="flattenFolder" class="btn-quiet">Move archive out of folder <span>→</span></button></div>
+        </article>
+
+        <aside class="side-column">
+          <article class="join-card"><div class="join-icon">⛓</div><p class="eyebrow">02 / REASSEMBLE</p><h2>Split ZIP<br />joiner</h2><p>Put numbered archive parts back into one file, in the right order.</p><button id="openJoiner" class="btn-join">Open joiner <span>↗</span></button><div class="join-example">movie.7z.001 <b>+</b> .002 <b>+</b> .003 <i>→</i> movie.7z</div></article>
+          <article class="card utility-card"><p class="eyebrow">03 / CONVERT</p><h2>Archive converter</h2><p class="card-copy">Turn .7z and .rar archives into ZIP files.</p><button id="convertArchives" class="btn-quiet">Convert selected folder <span>→</span></button><label class="checkbox-row"><input id="autoConvert" type="checkbox" /><span><strong>Auto-convert new archives</strong><small>Watch for completed .7z / .rar files.</small></span></label><label class="checkbox-row"><input id="autoConvertDeleteSource" type="checkbox" /><span><strong>Delete sources after conversion</strong><small>Requires source deletion to be enabled.</small></span></label><p id="autoConvertStatus" class="status-text"></p></article>
+          <article class="note-card"><span class="note-mark">✳</span><div><strong>Out of sight, on purpose.</strong><p>Split parts stay out of the folder browser. Find them in the joiner when you need them.</p></div></article>
+          <div id="statusText" class="status-text" role="status">Warming up your workspace…</div>
+        </aside>
       </section>
 
-      <section class="card">
-        <div class="card-header">
-          <h2>Jobs</h2>
-          <button id="refreshJobs" class="btn-secondary">Refresh jobs</button>
-        </div>
-        <div id="jobsList" class="jobs-list"></div>
-      </section>
+      <section class="card jobs-card"><div class="card-header"><div><p class="eyebrow">ACTIVITY</p><h2>Recent jobs</h2></div><button id="refreshJobs" class="text-button">Refresh list ↻</button></div><div id="jobsList" class="jobs-list"></div></section>
+      <footer><span>ZIPROOM / FILES IN, ORDER OUT</span><span>YOUR FILES STAY ON YOUR SERVER</span></footer>
     </main>
+
+    <dialog id="joinerDialog" class="joiner-dialog">
+      <div class="dialog-shell"><div class="dialog-top"><div><p class="eyebrow">02 / REASSEMBLE</p><h2>Split ZIP joiner</h2></div><button id="closeJoiner" class="icon-button" aria-label="Close joiner">×</button></div>
+        <p class="dialog-copy">Choose a split archive to reassemble. We’ll join its numbered parts in order and save the finished file beside them.</p>
+        <div class="dialog-toolbar"><span id="splitCount">Looking for split archives…</span><button id="refreshSplits" class="text-button">Rescan ↻</button></div>
+        <div id="splitList" class="split-list"></div>
+        <label id="deleteJoinRow" class="checkbox-row delete-join-row"><input id="deleteSourceAfterJoin" type="checkbox" /><span><strong>Delete the source parts after joining</strong><small>Only removes parts after the joined file is saved.</small></span></label>
+        <div class="dialog-actions"><button id="cancelJoiner" class="btn-quiet">Cancel</button><button id="joinSelected" class="btn-primary">Join selected parts <span>↗</span></button></div>
+      </div>
+    </dialog>
     <script src="/app.js"></script>
   </body>
 </html>

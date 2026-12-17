@@ -4,6 +4,7 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const archiver = require("archiver");
 const crypto = require("crypto");
+const { pipeline } = require("stream/promises");
 const {
   FORMATS,
   availableFormats,
@@ -145,6 +146,47 @@ async function listDirectories(basePath, depth = 0, root = basePath) {
 
   dirs.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
   return dirs;
+}
+
+async function listSplitArchives(basePath = ROOT_DIR, root = ROOT_DIR) {
+  const groups = new Map();
+  async function visit(dir) {
+    const entries = await fsp.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const absolute = path.join(dir, entry.name);
+      if (entry.isDirectory()) { await visit(absolute); continue; }
+      if (!entry.isFile()) continue;
+      const match = entry.name.match(/^(.*)\.(\d{3,})$/);
+      if (!match) continue;
+      const relativePath = path.relative(root, absolute).replaceAll("\\", "/");
+      const key = `${path.dirname(relativePath)}/${match[1]}`;
+      if (!groups.has(key)) groups.set(key, { base: match[1], directory: path.dirname(relativePath), parts: [] });
+      const stats = await fsp.stat(absolute);
+      groups.get(key).parts.push({ relativePath, name: entry.name, index: Number(match[2]), bytes: stats.size });
+    }
+  }
+  await visit(basePath);
+  return [...groups.values()]
+    .map((group) => ({ ...group, parts: group.parts.sort((a, b) => a.index - b.index), outputName: group.parts[0].name.replace(/\.\d{3,}$/, "") }))
+    .filter((group) => group.parts[0].index === 1 && group.parts.length > 1 && group.parts.every((part, index) => part.index === index + 1))
+    .sort((a, b) => `${a.directory}/${a.base}`.localeCompare(`${b.directory}/${b.base}`));
+}
+
+function validateSplitParts(relativePaths) {
+  if (!Array.isArray(relativePaths) || relativePaths.length < 2) throw new Error("Select at least two parts of a split archive.");
+  const resolved = relativePaths.map((relativePath) => {
+    if (typeof relativePath !== "string" || !relativePath.trim()) throw new Error("Invalid part path.");
+    const absolute = safeResolve(ROOT_DIR, relativePath);
+    const match = path.basename(absolute).match(/^(.*)\.(\d{3,})$/);
+    if (!match) throw new Error("Selected files must be numbered archive parts (for example .001).");
+    return { relativePath: relativePath.replaceAll("\\", "/"), absolute, base: match[1], directory: path.dirname(absolute), index: Number(match[2]) };
+  }).sort((a, b) => a.index - b.index);
+  const first = resolved[0];
+  if (first.index !== 1 || resolved.some((part, i) => part.base !== first.base || part.directory !== first.directory || part.index !== i + 1)) {
+    throw new Error("Select every part in order from .001 with no gaps, all from the same archive.");
+  }
+  if (new Set(relativePaths).size !== relativePaths.length) throw new Error("A part was selected more than once.");
+  return resolved;
 }
 
 async function runZipJob(job) {
@@ -413,6 +455,47 @@ app.get("/api/folders", async (_req, res) => {
     res.json({ rootDir: ROOT_DIR, tree });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/split-archives", async (_req, res) => {
+  try {
+    res.json({ groups: await listSplitArchives(), allowSourceDelete: ALLOW_SOURCE_DELETE });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/split-archives/join", async (req, res) => {
+  let parts;
+  try { parts = validateSplitParts(req.body?.relativePaths); }
+  catch (err) { return res.status(400).json({ error: err.message }); }
+  const deleteSourceAfterJoin = Boolean(req.body?.deleteSourceAfterJoin) && ALLOW_SOURCE_DELETE;
+  const outputPath = path.join(parts[0].directory, parts[0].base);
+  const tempPath = `${outputPath}.${crypto.randomUUID()}.joining`;
+  try {
+    for (const part of parts) {
+      const stats = await fsp.stat(part.absolute);
+      if (!stats.isFile()) throw new Error("A selected part is not a file.");
+    }
+    try { await fsp.access(outputPath); return res.status(409).json({ error: `Output already exists: ${path.basename(outputPath)}` }); }
+    catch (err) { if (err.code !== "ENOENT") throw err; }
+    const output = fs.createWriteStream(tempPath, { flags: "wx" });
+    for (const part of parts) await pipeline(fs.createReadStream(part.absolute), output, { end: false });
+    output.end();
+    await new Promise((resolve, reject) => { output.once("close", resolve); output.once("error", reject); });
+    await fsp.rename(tempPath, outputPath);
+    let deletedSources = false;
+    let deletionWarning = null;
+    if (deleteSourceAfterJoin) {
+      const outcomes = await Promise.allSettled(parts.map((part) => fsp.unlink(part.absolute)));
+      deletedSources = outcomes.every((outcome) => outcome.status === "fulfilled");
+      if (!deletedSources) deletionWarning = "The archive was joined, but one or more source parts could not be deleted.";
+    }
+    return res.json({ outputRelativePath: path.relative(ROOT_DIR, outputPath).replaceAll("\\", "/"), joinedParts: parts.length, deletedSources, deletionWarning });
+  } catch (err) {
+    await fsp.unlink(tempPath).catch(() => {});
+    return res.status(500).json({ error: `Join failed: ${err.message}` });
   }
 });
 

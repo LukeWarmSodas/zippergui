@@ -11,6 +11,7 @@ Designed to run in Docker so you can mount a folder, pick subfolders from the UI
 - Job statuses (`queued`, `running`, `completed`, `failed`, `cancelled`)
 - Cancel running/queued jobs from the UI
 - Optional delete-source-after-zip setting (disabled by default)
+- Split archive joiner for numbered parts such as `backup.7z.001`, `backup.7z.002`
 - Persisted job history (`jobs.json`)
 - Optional zip retention cleanup (disabled in compose by default)
 - Download completed archives directly from the jobs table
@@ -87,6 +88,25 @@ Returns service health and active root/output directories.
 ### `GET /api/folders`
 
 Returns the browsable folder tree under `ZIP_ROOT`.
+
+### `GET /api/split-archives`
+
+Scans `ZIP_ROOT` for complete numbered split archives and returns their parts. Only contiguous sequences beginning at `.001` are listed.
+
+### `POST /api/split-archives/join`
+
+Joins a selected archive's ordered parts into one file beside the source parts. Existing output files are left untouched.
+
+Request body:
+
+```json
+{
+  "relativePaths": ["backups/backup.7z.001", "backups/backup.7z.002"],
+  "deleteSourceAfterJoin": false
+}
+```
+
+Source parts are deleted only when `ALLOW_SOURCE_DELETE=true` and the joined output has been saved successfully.
 
 ### `POST /api/jobs`
 

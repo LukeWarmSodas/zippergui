@@ -1,49 +1,41 @@
 const folderTree = document.getElementById("folderTree");
-const refreshFoldersBtn = document.getElementById("refreshFolders");
-const startZipBtn = document.getElementById("startZip");
-const flattenFolderBtn = document.getElementById("flattenFolder");
-const convertArchivesBtn = document.getElementById("convertArchives");
-const autoConvertEl = document.getElementById("autoConvert");
-const autoConvertDeleteSourceEl = document.getElementById("autoConvertDeleteSource");
-const autoConvertStatusEl = document.getElementById("autoConvertStatus");
 const statusText = document.getElementById("statusText");
-const refreshJobsBtn = document.getElementById("refreshJobs");
 const jobsList = document.getElementById("jobsList");
 const selectedFolderEl = document.getElementById("selectedFolder");
-const deleteSourceAfterZipEl = document.getElementById("deleteSourceAfterZip");
-
+const joinerDialog = document.getElementById("joinerDialog");
+const splitList = document.getElementById("splitList");
+const splitCount = document.getElementById("splitCount");
+const deleteJoinRow = document.getElementById("deleteJoinRow");
+const deleteJoinCheckbox = document.getElementById("deleteSourceAfterJoin");
+const deleteJoinText = deleteJoinRow.querySelector("small");
 let selectedFolder = "";
+let splitGroups = [];
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+}
+
+function renderConvertOutputs(job) {
+  if (!Array.isArray(job.outputs) || job.outputs.length === 0) return "—";
+  const items = job.outputs.map((output) => {
+    const detail = output.status === "converted" ? `→ ${escapeHtml(output.output)}` : escapeHtml(output.error || "");
+    return `<li><span class="mono">${escapeHtml(output.status)}</span> ${escapeHtml(output.source)} ${detail}</li>`;
+  }).join("");
+  return `<ul class="convert-outputs">${items}</ul>`;
+}
 
 function formatStatus(status) {
-  const cls = `status-pill status-${status}`;
-  return `<span class="${cls}">${status}</span>`;
+  return `<span class="status-pill status-${escapeHtml(status)}">${escapeHtml(status)}</span>`;
 }
 
 function getProgressPercent(job) {
   if (job.status === "completed") return 100;
-  if (job.status === "failed" || job.status === "cancelled") return Math.max(0, job.progressPercent || 0);
   return Math.max(0, Math.min(100, job.progressPercent || 0));
-}
-
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-}
-
-function renderConvertOutputs(job) {
-  if (!Array.isArray(job.outputs) || job.outputs.length === 0) return "-";
-  const items = job.outputs
-    .map((o) => {
-      const detail = o.status === "converted" ? `→ ${escapeHtml(o.output)}` : escapeHtml(o.error || "");
-      return `<li><span class="mono">${escapeHtml(o.status)}</span> ${escapeHtml(o.source)} ${detail}</li>`;
-    })
-    .join("");
-  return `<ul class="convert-outputs">${items}</ul>`;
 }
 
 function createNode(node) {
   const li = document.createElement("li");
   li.className = "tree-node";
-
   const button = document.createElement("button");
   button.type = "button";
   button.className = "folder-btn";
@@ -56,32 +48,26 @@ function createNode(node) {
     button.classList.add("active");
   });
   li.appendChild(button);
-
-  if (Array.isArray(node.children) && node.children.length > 0) {
+  if (Array.isArray(node.children) && node.children.length) {
     const ul = document.createElement("ul");
     ul.className = "tree-children";
-    for (const child of node.children) {
-      ul.appendChild(createNode(child));
-    }
+    node.children.forEach((child) => ul.appendChild(createNode(child)));
     li.appendChild(ul);
   }
   return li;
 }
 
 function renderTree(nodes) {
-  folderTree.innerHTML = "";
+  folderTree.replaceChildren();
   if (!nodes.length) {
-    folderTree.textContent = "No folders available.";
+    folderTree.textContent = "No folders found under the mounted data root.";
     selectedFolder = "";
-    selectedFolderEl.textContent = "(none)";
+    selectedFolderEl.textContent = "None yet";
     return 0;
   }
-
   const root = document.createElement("ul");
   root.className = "tree-root";
-  for (const node of nodes) {
-    root.appendChild(createNode(node));
-  }
+  nodes.forEach((node) => root.appendChild(createNode(node)));
   folderTree.appendChild(root);
   return nodes.length;
 }
@@ -90,233 +76,80 @@ function formatBytes(bytes) {
   if (!bytes) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
   let value = bytes;
-  let i = 0;
-  while (value >= 1024 && i < units.length - 1) {
-    value /= 1024;
-    i += 1;
-  }
-  return `${value.toFixed(1)} ${units[i]}`;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
+  return `${value.toFixed(1)} ${units[index]}`;
 }
 
 async function loadFolders() {
-  statusText.textContent = "Loading folders...";
+  statusText.textContent = "Scanning your folders…";
   const res = await fetch("/api/folders");
   const data = await res.json();
-  if (!res.ok) {
-    statusText.textContent = `Failed to load folders: ${data.error || "Unknown error"}`;
-    return;
-  }
-
-  const count = renderTree(data.tree);
-  if (count === 0) {
-    statusText.textContent = "No folders found under mounted /data directory.";
-  } else {
-    statusText.textContent = `Loaded folder tree from ${data.rootDir}`;
-  }
+  if (!res.ok) throw new Error(data.error || "Could not load folders.");
+  const count = renderTree(data.tree || []);
+  statusText.textContent = count ? `Ready · ${count} top-level ${count === 1 ? "folder" : "folders"} found` : "Ready · add folders to your mounted data directory";
 }
 
 async function loadJobs() {
   const res = await fetch("/api/jobs");
   const data = await res.json();
-  if (!res.ok) {
-    statusText.textContent = `Failed to load jobs: ${data.error || "Unknown error"}`;
+  if (!res.ok) throw new Error(data.error || "Could not load jobs.");
+  jobsList.replaceChildren();
+  if (!Array.isArray(data.jobs) || !data.jobs.length) {
+    jobsList.innerHTML = '<div class="jobs-empty">Nothing in the queue yet. Your next archive starts here.</div>';
     return;
   }
-
-  jobsList.innerHTML = "";
-  if (!Array.isArray(data.jobs) || data.jobs.length === 0) {
-    jobsList.innerHTML = `<p class="status-text">No jobs yet.</p>`;
-    return;
-  }
-
   for (const job of data.jobs) {
     const item = document.createElement("details");
     item.className = "job-item";
     const progress = getProgressPercent(job);
     const isConvert = job.type === "convert" || job.type === "convert-7z";
-    const formatsLabel = (job.formats || ["7z"]).join("/");
-    const convertTag = isConvert ? `[${job.auto ? "auto " : ""}${formatsLabel}→zip] ` : "";
-    const unit = isConvert ? "archives" : "entries";
-    const progressLabel =
-      job.totalEntries > 0 ? `${job.processedEntries}/${job.totalEntries} ${unit}` : "Preparing...";
-    const download = isConvert
-      ? renderConvertOutputs(job)
-      : job.status === "completed" && job.outputFile
-        ? `<a href="/api/download/${encodeURIComponent(job.outputFile)}" target="_blank" rel="noreferrer">${job.outputFile}</a>`
-        : job.outputFile || "-";
-    const action =
-      job.status === "running" || job.status === "queued"
-        ? `<button data-cancel-id="${job.id}" class="cancel-btn btn-danger">Cancel</button>`
-        : "-";
-    item.innerHTML = `
-      <summary class="job-summary">
-        <div class="job-summary-top">
-          <span class="mono">${job.id.slice(0, 8)}</span>
-          <span>${convertTag}${escapeHtml(job.sourceRelativePath)}</span>
-          ${formatStatus(job.status)}
-          <span class="job-progress-text">${progress}%</span>
-        </div>
-        <div class="progress-wrap">
-          <div class="progress-bar" style="width: ${progress}%"></div>
-        </div>
-      </summary>
-      <div class="job-details">
-        <p><strong>${isConvert ? "Archives" : "Entries"}:</strong> ${progressLabel}</p>
-        ${job.error && !(isConvert && job.outputs?.length) ? `<p><strong>Error:</strong> ${escapeHtml(job.error)}</p>` : ""}
-        <p><strong>Delete Source:</strong> ${job.deleteSourceAfterZip ? "Yes" : "No"}</p>
-        <p><strong>Size:</strong> ${formatBytes(job.bytesWritten)}</p>
-        <p><strong>Output:</strong> ${download}</p>
-        <p><strong>Action:</strong> ${action}</p>
-      </div>
-    `;
+    const progressLabel = job.totalEntries > 0 ? `${job.processedEntries}/${job.totalEntries} ${isConvert ? "archives" : "entries"}` : "Preparing…";
+    const output = isConvert ? renderConvertOutputs(job) : job.status === "completed" && job.outputFile
+      ? `<a href="/api/download/${encodeURIComponent(job.outputFile)}" target="_blank" rel="noreferrer">${escapeHtml(job.outputFile)}</a>`
+      : escapeHtml(job.outputFile || "—");
+    const action = job.status === "running" || job.status === "queued"
+      ? `<button data-cancel-id="${escapeHtml(job.id)}" class="cancel-btn">Cancel job</button>` : "—";
+    const tag = isConvert ? `[${job.auto ? "auto " : ""}${(job.formats || ["7z"]).join("/")}→zip] ` : "";
+    item.innerHTML = `<summary class="job-summary"><div class="job-summary-top"><span class="mono">${escapeHtml(job.id.slice(0, 8))}</span><span class="job-name">${tag}${escapeHtml(job.sourceRelativePath)}</span>${formatStatus(job.status)}<span class="job-progress-text">${progress}%</span></div><div class="progress-wrap"><div class="progress-bar" style="width:${progress}%"></div></div></summary><div class="job-details"><p><strong>${isConvert ? "Archives" : "Entries"}:</strong> ${escapeHtml(progressLabel)}</p>${job.error && !(isConvert && job.outputs?.length) ? `<p><strong>Error:</strong> ${escapeHtml(job.error)}</p>` : ""}<p><strong>Delete source:</strong> ${job.deleteSourceAfterZip ? "Yes" : "No"}</p><p><strong>Size:</strong> ${formatBytes(job.bytesWritten)}</p><p><strong>Output:</strong> ${output}</p><p><strong>Action:</strong> ${action}</p></div>`;
     jobsList.appendChild(item);
   }
-
-  document.querySelectorAll(".cancel-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.getAttribute("data-cancel-id");
-      const confirmed = window.confirm(`Cancel job ${id.slice(0, 8)}?`);
-      if (!confirmed) {
-        return;
-      }
-      const res = await fetch(`/api/jobs/${id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (!res.ok) {
-        statusText.textContent = `Cancel failed: ${data.error || "Unknown error"}`;
-      } else {
-        statusText.textContent = `Job ${id.slice(0, 8)} cancelled and removed.`;
-        await loadJobs();
-      }
-    });
-  });
 }
 
 async function startJob() {
-  const sourceRelativePath = selectedFolder;
-  const deleteSourceAfterZip = deleteSourceAfterZipEl.checked;
-  if (!sourceRelativePath) {
-    statusText.textContent = "Select a folder first.";
-    return;
-  }
-
-  statusText.textContent = `Starting zip job for "${sourceRelativePath}"...`;
-  const res = await fetch("/api/jobs", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sourceRelativePath, deleteSourceAfterZip })
-  });
+  if (!selectedFolder) { statusText.textContent = "Pick a folder first to start packing."; return; }
+  statusText.textContent = `Packing “${selectedFolder}”…`;
+  const res = await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourceRelativePath: selectedFolder, deleteSourceAfterZip: document.getElementById("deleteSourceAfterZip").checked }) });
   const data = await res.json();
-  if (!res.ok) {
-    statusText.textContent = `Failed to start job: ${data.error || "Unknown error"}`;
-    return;
-  }
-  statusText.textContent = `Job ${data.job.id.slice(0, 8)} started.`;
+  if (!res.ok) throw new Error(data.error || "Could not start ZIP job.");
+  statusText.textContent = `Packing started · job ${data.job.id.slice(0, 8)}`;
   await loadJobs();
 }
 
 async function convertArchives() {
-  const sourceRelativePath = selectedFolder;
-  const deleteSourceAfterZip = deleteSourceAfterZipEl.checked;
-  if (!sourceRelativePath) {
-    statusText.textContent = "Select a folder first.";
-    return;
-  }
-
-  statusText.textContent = `Starting conversion for "${sourceRelativePath}"...`;
-  const res = await fetch("/api/convert", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sourceRelativePath, deleteSourceAfterZip })
-  });
+  if (!selectedFolder) { statusText.textContent = "Pick a folder first."; return; }
+  statusText.textContent = `Converting archives in “${selectedFolder}”…`;
+  const res = await fetch("/api/convert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourceRelativePath: selectedFolder, deleteSourceAfterZip: document.getElementById("deleteSourceAfterZip").checked }) });
   const data = await res.json();
-  if (!res.ok) {
-    statusText.textContent = `Failed to start conversion: ${data.error || "Unknown error"}`;
-    return;
-  }
-  statusText.textContent = `Conversion job ${data.job.id.slice(0, 8)} started.`;
+  if (!res.ok) throw new Error(data.error || "Could not start archive conversion.");
+  statusText.textContent = `Conversion started · job ${data.job.id.slice(0, 8)}`;
   await loadJobs();
 }
 
-async function flattenFolder() {
-  const sourceRelativePath = selectedFolder;
-  if (!sourceRelativePath) {
-    statusText.textContent = "Select a folder first.";
-    return;
-  }
-
-  statusText.textContent = `Flattening "${sourceRelativePath}"...`;
-  const res = await fetch("/api/flatten", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sourceRelativePath })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    statusText.textContent = `Flatten failed: ${data.error || "Unknown error"}`;
-    return;
-  }
-  statusText.textContent = `Moved "${data.movedFile}" out of "${data.fromFolder}" and deleted the empty folder.`;
-  selectedFolder = "";
-  selectedFolderEl.textContent = "(none)";
-  document.querySelectorAll(".folder-btn.active").forEach((el) => el.classList.remove("active"));
-  await loadFolders();
-}
-
-refreshFoldersBtn.addEventListener("click", () => {
-  loadFolders().catch((err) => {
-    statusText.textContent = `Folder refresh failed: ${err.message}`;
-  });
-});
-
-startZipBtn.addEventListener("click", () => {
-  startJob().catch((err) => {
-    statusText.textContent = `Could not start zip: ${err.message}`;
-  });
-});
-
-convertArchivesBtn.addEventListener("click", () => {
-  convertArchives().catch((err) => {
-    statusText.textContent = `Could not start conversion: ${err.message}`;
-  });
-});
-
-fetch("/api/health")
-  .then((res) => res.json())
-  .then((data) => {
-    const formats = data.convertFormats || [];
-    if (formats.length === 0) {
-      convertArchivesBtn.disabled = true;
-      convertArchivesBtn.title = "7-Zip is not installed on the server";
-    } else if (!formats.includes("rar")) {
-      convertArchivesBtn.textContent = "Convert .7z to .zip";
-      convertArchivesBtn.title = "The server's 7-Zip has no RAR support, so only .7z files can be converted";
-    }
-  })
-  .catch(() => {});
-
-function renderAutoConvert(s) {
-  autoConvertEl.checked = s.autoConvert;
-  autoConvertDeleteSourceEl.checked = s.autoConvertDeleteSource;
-  autoConvertEl.disabled = s.formats.length === 0;
-  autoConvertDeleteSourceEl.disabled = !s.deleteSourceAllowed;
-
+function renderAutoConvert(settings) {
+  const autoConvert = document.getElementById("autoConvert");
+  const deleteSource = document.getElementById("autoConvertDeleteSource");
+  autoConvert.checked = settings.autoConvert;
+  deleteSource.checked = settings.autoConvertDeleteSource;
+  autoConvert.disabled = settings.formats.length === 0;
+  deleteSource.disabled = !settings.deleteSourceAllowed;
   const notes = [];
-  if (s.formats.length === 0) {
-    notes.push("7-Zip is not installed on the server, so auto-convert can't run.");
-  } else if (!s.formats.includes("rar")) {
-    notes.push("The server's 7-Zip has no RAR support, so only .7z files will be converted.");
-  }
-  if (!s.deleteSourceAllowed) {
-    notes.push("Deleting sources is disabled on the server (set ALLOW_SOURCE_DELETE=true to allow it).");
-  }
-  if (s.autoConvert) {
-    const every = Math.round(s.scanIntervalMs / 1000);
-    const wait = Math.round(s.minAgeMs / 1000);
-    notes.push(`On. Scans every ${every}s and waits until a file has been unchanged for ${wait}s.`);
-    if (s.lastScanAt) notes.push(`Last scan: ${new Date(s.lastScanAt).toLocaleTimeString()}.`);
-  }
-  if (s.lastError) notes.push(`Last error: ${s.lastError}`);
-  autoConvertStatusEl.textContent = notes.join(" ");
+  if (!settings.formats.length) notes.push("7-Zip is not installed, so conversion is unavailable.");
+  else if (!settings.formats.includes("rar")) notes.push("This server can convert .7z files, but not .rar files.");
+  if (!settings.deleteSourceAllowed) notes.push("Source deletion is disabled by server settings.");
+  if (settings.autoConvert) notes.push(`Watching · scans every ${Math.round(settings.scanIntervalMs / 1000)}s after files are unchanged for ${Math.round(settings.minAgeMs / 1000)}s.`);
+  if (settings.lastError) notes.push(`Last error: ${settings.lastError}`);
+  document.getElementById("autoConvertStatus").textContent = notes.join(" ");
 }
 
 async function loadSettings() {
@@ -326,48 +159,111 @@ async function loadSettings() {
 }
 
 async function saveSettings(patch) {
-  const res = await fetch("/api/settings", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch)
-  });
+  const res = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
   const data = await res.json();
-  if (!res.ok) {
-    autoConvertStatusEl.textContent = `Failed to save: ${data.error || "Unknown error"}`;
-    await loadSettings();
-    return;
-  }
+  if (!res.ok) throw new Error(data.error || "Could not save settings.");
   renderAutoConvert(data.settings);
 }
 
-autoConvertEl.addEventListener("change", () => {
-  saveSettings({ autoConvert: autoConvertEl.checked }).catch(() => {});
+async function flattenFolder() {
+  if (!selectedFolder) { statusText.textContent = "Pick a folder first."; return; }
+  statusText.textContent = `Moving the archive from “${selectedFolder}”…`;
+  const res = await fetch("/api/flatten", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourceRelativePath: selectedFolder }) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Could not flatten folder.");
+  statusText.textContent = `Moved ${data.movedFile} out of ${data.fromFolder}.`;
+  selectedFolder = "";
+  selectedFolderEl.textContent = "None yet";
+  await loadFolders();
+}
+
+function renderSplitGroups() {
+  splitList.replaceChildren();
+  if (!splitGroups.length) {
+    splitList.innerHTML = '<div class="split-empty">No complete split archives found. Add numbered parts like <span class="mono">backup.7z.001</span> and <span class="mono">backup.7z.002</span> under your data folder.</div>';
+    splitCount.textContent = "0 complete archives";
+    return;
+  }
+  splitCount.textContent = `${splitGroups.length} ${splitGroups.length === 1 ? "archive" : "archives"} found`;
+  for (const [index, group] of splitGroups.entries()) {
+    const label = document.createElement("label");
+    label.className = "split-option";
+    const fullName = `${group.directory === "." ? "" : `${group.directory}/`}${group.outputName}`;
+    const totalSize = group.parts.reduce((sum, part) => sum + part.bytes, 0);
+    label.innerHTML = `<input type="radio" name="splitArchive" value="${index}" ${index === 0 ? "checked" : ""}/><span class="split-option-content"><span class="split-title">${escapeHtml(fullName)}</span><span class="split-meta">${group.parts.length} parts · ${formatBytes(totalSize)} total</span><span class="split-parts">${group.parts.map((part) => escapeHtml(part.name)).join(" · ")}</span></span>`;
+    splitList.appendChild(label);
+  }
+}
+
+async function loadSplitArchives() {
+  splitCount.textContent = "Scanning mounted files…";
+  const res = await fetch("/api/split-archives");
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Could not scan split archives.");
+  splitGroups = data.groups || [];
+  deleteJoinCheckbox.disabled = !data.allowSourceDelete;
+  deleteJoinRow.classList.toggle("disabled-option", !data.allowSourceDelete);
+  deleteJoinText.textContent = data.allowSourceDelete
+    ? "Only removes parts after the joined file is saved."
+    : "Disabled by server settings · set ALLOW_SOURCE_DELETE=true to enable.";
+  if (!data.allowSourceDelete) deleteJoinCheckbox.checked = false;
+  renderSplitGroups();
+}
+
+async function joinSelected() {
+  const selected = document.querySelector('input[name="splitArchive"]:checked');
+  if (!selected) { splitCount.textContent = "Choose an archive to join first."; return; }
+  const group = splitGroups[Number(selected.value)];
+  const button = document.getElementById("joinSelected");
+  button.disabled = true;
+  button.textContent = "Joining parts…";
+  try {
+    const res = await fetch("/api/split-archives/join", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ relativePaths: group.parts.map((part) => part.relativePath), deleteSourceAfterJoin: deleteJoinCheckbox.checked }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not join archive.");
+    statusText.textContent = data.deletionWarning || `Joined ${data.outputRelativePath} from ${data.joinedParts} parts${data.deletedSources ? " · source parts deleted" : ""}.`;
+    joinerDialog.close();
+    await loadSplitArchives();
+  } catch (err) {
+    splitCount.textContent = err.message;
+  } finally {
+    button.disabled = false;
+    button.innerHTML = 'Join selected parts <span>↗</span>';
+  }
+}
+
+document.getElementById("refreshFolders").addEventListener("click", () => loadFolders().catch((err) => { statusText.textContent = `Folder scan failed · ${err.message}`; }));
+document.getElementById("startZip").addEventListener("click", () => startJob().catch((err) => { statusText.textContent = `Could not pack folder · ${err.message}`; }));
+document.getElementById("flattenFolder").addEventListener("click", () => flattenFolder().catch((err) => { statusText.textContent = `Could not move archive · ${err.message}`; }));
+document.getElementById("refreshJobs").addEventListener("click", () => loadJobs().catch((err) => { statusText.textContent = `Could not refresh jobs · ${err.message}`; }));
+document.getElementById("convertArchives").addEventListener("click", () => convertArchives().catch((err) => { statusText.textContent = `Conversion failed · ${err.message}`; }));
+document.getElementById("autoConvert").addEventListener("change", (event) => saveSettings({ autoConvert: event.target.checked }).catch((err) => { document.getElementById("autoConvertStatus").textContent = err.message; }));
+document.getElementById("autoConvertDeleteSource").addEventListener("change", (event) => saveSettings({ autoConvertDeleteSource: event.target.checked }).catch((err) => { document.getElementById("autoConvertStatus").textContent = err.message; }));
+document.getElementById("openJoiner").addEventListener("click", () => { joinerDialog.showModal(); loadSplitArchives().catch((err) => { splitList.textContent = err.message; splitCount.textContent = "Scan failed"; }); });
+document.getElementById("closeJoiner").addEventListener("click", () => joinerDialog.close());
+document.getElementById("cancelJoiner").addEventListener("click", () => joinerDialog.close());
+document.getElementById("refreshSplits").addEventListener("click", () => loadSplitArchives().catch((err) => { splitList.textContent = err.message; splitCount.textContent = "Scan failed"; }));
+document.getElementById("joinSelected").addEventListener("click", joinSelected);
+jobsList.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-cancel-id]");
+  if (!button || !window.confirm(`Cancel job ${button.dataset.cancelId.slice(0, 8)}?`)) return;
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(button.dataset.cancelId)}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Cancel failed.");
+    statusText.textContent = "Job cancelled and removed.";
+    await loadJobs();
+  } catch (err) { statusText.textContent = `Cancel failed · ${err.message}`; }
 });
 
-autoConvertDeleteSourceEl.addEventListener("change", () => {
-  saveSettings({ autoConvertDeleteSource: autoConvertDeleteSourceEl.checked }).catch(() => {});
-});
+fetch("/api/health").then((res) => res.json()).then((data) => {
+  const button = document.getElementById("convertArchives");
+  if (!data.convertFormats?.length) { button.disabled = true; button.title = "7-Zip is not installed on the server"; }
+  else if (!data.convertFormats.includes("rar")) button.title = "The server can convert .7z archives; RAR support is unavailable.";
+}).catch(() => {});
 
-loadSettings().catch(() => {});
-
-flattenFolderBtn.addEventListener("click", () => {
-  flattenFolder().catch((err) => {
-    statusText.textContent = `Flatten failed: ${err.message}`;
-  });
-});
-
-refreshJobsBtn.addEventListener("click", () => {
-  loadJobs().catch((err) => {
-    statusText.textContent = `Job refresh failed: ${err.message}`;
-  });
-});
-
-setInterval(() => {
-  loadJobs().catch(() => {});
-  loadSettings().catch(() => {});
-}, 3000);
-
-loadFolders().catch((err) => {
-  statusText.textContent = `Initial folder load failed: ${err.message}`;
-});
+setInterval(() => loadJobs().catch(() => {}), 3000);
+setInterval(() => loadSettings().catch(() => {}), 10000);
+loadFolders().catch((err) => { statusText.textContent = `Initial folder scan failed · ${err.message}`; });
 loadJobs().catch(() => {});
+loadSettings().catch(() => {});
