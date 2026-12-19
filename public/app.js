@@ -166,10 +166,16 @@ function renderAutoConvert(settings) {
   deleteSource.checked = settings.autoConvertDeleteSource;
   autoConvert.disabled = settings.formats.length === 0;
   deleteSource.disabled = !settings.deleteSourceAllowed;
+  const excludeEl = document.getElementById("autoConvertExclude");
+  // Don't overwrite the list while someone is editing it.
+  if (document.activeElement !== excludeEl && !excludeEl.dataset.dirty) {
+    excludeEl.value = (settings.autoConvertExclude || []).map((f) => `/${f}`).join("\n");
+  }
   const notes = [];
   if (!settings.formats.length) notes.push("7-Zip is not installed, so conversion is unavailable.");
   else if (!settings.formats.includes("rar")) notes.push("This server can convert .7z files, but not .rar files.");
   if (!settings.deleteSourceAllowed) notes.push("Source deletion is disabled by server settings.");
+  if (settings.autoConvertExclude?.length) notes.push(`Skipping ${settings.autoConvertExclude.length} folder${settings.autoConvertExclude.length === 1 ? "" : "s"}.`);
   if (settings.autoConvert) notes.push(`Watching · scans every ${Math.round(settings.scanIntervalMs / 1000)}s after files are unchanged for ${Math.round(settings.minAgeMs / 1000)}s.`);
   if (settings.lastError) notes.push(`Last error: ${settings.lastError}`);
   document.getElementById("autoConvertStatus").textContent = notes.join(" ");
@@ -265,6 +271,29 @@ document.getElementById("closeConversion").addEventListener("click", closeConver
 document.getElementById("cancelConversion").addEventListener("click", closeConversion);
 document.getElementById("startConversion").addEventListener("click", () => convertArchives().catch((err) => { document.getElementById("conversionError").textContent = err.message; }));
 document.getElementById("autoConvert").addEventListener("change", (event) => saveSettings({ autoConvert: event.target.checked }).catch((err) => { document.getElementById("autoConvertStatus").textContent = err.message; }));
+async function saveExcludeList() {
+  const excludeEl = document.getElementById("autoConvertExclude");
+  const autoConvertExclude = excludeEl.value.split("\n").map((line) => line.trim()).filter(Boolean);
+  try {
+    delete excludeEl.dataset.dirty;
+    await saveSettings({ autoConvertExclude });
+  } catch (err) {
+    excludeEl.dataset.dirty = "1";
+    document.getElementById("autoConvertStatus").textContent = err.message;
+  }
+}
+
+document.getElementById("autoConvertExclude").addEventListener("input", (event) => { event.target.dataset.dirty = "1"; });
+document.getElementById("saveExclude").addEventListener("click", () => saveExcludeList());
+document.getElementById("excludeSelected").addEventListener("click", () => {
+  const excludeEl = document.getElementById("autoConvertExclude");
+  if (!selectedFolder) { document.getElementById("autoConvertStatus").textContent = "Pick a folder in the tree first."; return; }
+  const lines = excludeEl.value.split("\n").map((line) => line.trim()).filter(Boolean);
+  const entry = `/${selectedFolder}`;
+  if (!lines.includes(entry)) lines.push(entry);
+  excludeEl.value = lines.join("\n");
+  saveExcludeList();
+});
 document.getElementById("autoConvertDeleteSource").addEventListener("change", (event) => saveSettings({ autoConvertDeleteSource: event.target.checked }).catch((err) => { document.getElementById("autoConvertStatus").textContent = err.message; }));
 function openJoiner() {
   try {
