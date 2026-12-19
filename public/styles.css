@@ -177,3 +177,8 @@ footer { display: flex; justify-content: space-between; padding: 21px 0 28px; co
   footer { gap: 12px; font-size: 7px; letter-spacing: .6px; }
   .dialog-shell { padding: 18px; }
 }
+
+.exclude-field { display: block; margin-top: 14px; color: #83877c; font: 10px var(--mono); letter-spacing: 1.2px; }
+.exclude-field small { display: block; margin-top: 3px; letter-spacing: 0; font: 11px var(--sans); }
+.exclude-field textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 7px; padding: 10px 12px; border: 1px solid #41473a; border-radius: 7px; background: #12140f; color: var(--text); font: 12px var(--mono); resize: vertical; }
+.exclude-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
