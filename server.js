@@ -42,8 +42,40 @@ function envFlag(name, fallback) {
 // Defaults come from env vars; changes made in the UI are saved to SETTINGS_PATH and win.
 const settings = {
   autoConvert: envFlag("AUTO_CONVERT", false),
-  autoConvertDeleteSource: envFlag("AUTO_CONVERT_DELETE_SOURCE", false)
+  autoConvertDeleteSource: envFlag("AUTO_CONVERT_DELETE_SOURCE", false),
+  // Folders (relative to ZIP_ROOT) that auto-convert never looks inside.
+  autoConvertExclude: normalizeExcludeList((process.env.AUTO_CONVERT_EXCLUDE || "").split(/[,\n]/)).folders
 };
+
+// Turns user-entered folder paths into clean ZIP_ROOT-relative paths like "movies/raw".
+// Accepts "/folder", "folder/", backslashes, and absolute paths under ZIP_ROOT.
+function normalizeExcludeList(list) {
+  const folders = [];
+  const invalid = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    let value = String(raw ?? "").trim().replaceAll("\\", "/");
+    if (!value) continue;
+    const rootPrefix = ROOT_DIR.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
+    if (value.replace(/\/+$/, "") + "/" === rootPrefix) value = "";
+    else if (value.startsWith(rootPrefix)) value = value.slice(rootPrefix.length);
+    if (!value) {
+      invalid.push(String(raw).trim());
+      continue;
+    }
+    value = path.posix.normalize(value.replace(/^\/+/, "")).replace(/\/+$/, "");
+    if (!value || value === "." || value === ".." || value.startsWith("../")) {
+      invalid.push(String(raw).trim());
+      continue;
+    }
+    if (!folders.includes(value)) folders.push(value);
+  }
+  return { folders, invalid };
+}
+
+function isExcludedFromAutoConvert(absPath) {
+  const rel = path.relative(ROOT_DIR, absPath).replaceAll("\\", "/");
+  return settings.autoConvertExclude.some((folder) => rel === folder || rel.startsWith(`${folder}/`));
+}
 
 const jobs = new Map();
 const activeJobs = new Map();
@@ -651,6 +683,17 @@ app.put("/api/settings", async (req, res) => {
   const body = req.body || {};
   if ("autoConvert" in body) settings.autoConvert = Boolean(body.autoConvert);
   if ("autoConvertDeleteSource" in body) settings.autoConvertDeleteSource = Boolean(body.autoConvertDeleteSource);
+  if ("autoConvertExclude" in body) {
+    const { folders, invalid } = normalizeExcludeList(body.autoConvertExclude);
+    if (!Array.isArray(body.autoConvertExclude) || invalid.length) {
+      return res.status(400).json({
+        error: invalid.length
+          ? `These aren't folders inside the data root: ${invalid.join(", ")}`
+          : "autoConvertExclude must be a list of folder paths."
+      });
+    }
+    settings.autoConvertExclude = folders;
+  }
   try {
     await persistSettings();
   } catch (err) {
@@ -744,6 +787,7 @@ function getSettingsView() {
   return {
     autoConvert: settings.autoConvert,
     autoConvertDeleteSource: settings.autoConvertDeleteSource,
+    autoConvertExclude: settings.autoConvertExclude,
     deleteSourceAllowed: ALLOW_SOURCE_DELETE,
     formats: availableFormats(),
     sevenZipAvailable: Boolean(findSevenZip()),
@@ -759,6 +803,7 @@ async function loadSettings() {
     const parsed = JSON.parse(await fsp.readFile(SETTINGS_PATH, "utf8"));
     if (typeof parsed.autoConvert === "boolean") settings.autoConvert = parsed.autoConvert;
     if (typeof parsed.autoConvertDeleteSource === "boolean") settings.autoConvertDeleteSource = parsed.autoConvertDeleteSource;
+    if (Array.isArray(parsed.autoConvertExclude)) settings.autoConvertExclude = normalizeExcludeList(parsed.autoConvertExclude).folders;
   } catch (err) {
     if (err.code !== "ENOENT") {
       console.error("Failed to load settings:", err.message);
@@ -807,7 +852,7 @@ async function runAutoConvertScan() {
     // Numbered 7-Zip volumes (archive.7z.001, .002, ...) are joined by the
     // split archive tool. Feeding each first volume to auto-convert can fail
     // while the set is incomplete or still being copied, so keep them out.
-    const archives = (await findArchives(ROOT_DIR, { formats }))
+    const archives = (await findArchives(ROOT_DIR, { formats, skipDir: isExcludedFromAutoConvert }))
       .filter((archive) => !/\.\d{3,}$/.test(path.basename(archive)));
     const previous = autoState.seen;
     autoState.seen = new Map();

@@ -157,7 +157,7 @@ Request body:
 
 ### `GET /api/settings` / `PUT /api/settings`
 
-Reads or changes the auto-convert settings. `PUT` accepts `{ "autoConvert": true, "autoConvertDeleteSource": true }` (either field), saves them to `SETTINGS_PATH`, and returns the current settings plus status (`formats`, `deleteSourceAllowed`, `lastScanAt`, `lastError`).
+Reads or changes the auto-convert settings. `PUT` accepts `{ "autoConvert": true, "autoConvertDeleteSource": true, "autoConvertExclude": ["folder", "downloads/incoming"] }` (any of the fields), saves them to `SETTINGS_PATH`, and returns the current settings plus status (`formats`, `deleteSourceAllowed`, `lastScanAt`, `lastError`).
 
 ### `GET /api/download/:file`
 
@@ -176,6 +176,8 @@ Select a folder and click **Convert .7z / .rar to .zip**. Every `.7z` and `.rar`
 Tick **Automatically convert .7z / .rar files to .zip** in the Auto-convert card (or set `AUTO_CONVERT=true`). The server then scans `ZIP_ROOT` every `AUTO_CONVERT_SCAN_MS` and converts each archive it finds, one at a time, each as its own job in the jobs list. Numbered `.001`, `.002` volume files are excluded from auto-convert; use the split joiner for those. Auto-convert runs without a password, so password-protected archives need manual conversion from the UI. Tick **Delete the .7z / .rar after it converts** (or set `AUTO_CONVERT_DELETE_SOURCE=true`) to remove the originals, including every volume of a multi-volume set. Deleting also needs `ALLOW_SOURCE_DELETE=true`.
 
 To avoid grabbing files that are still being copied or downloaded, an archive is only converted once its size and modification time haven't changed between two scans and it is at least `AUTO_CONVERT_MIN_AGE_MS` old. Archives that already have a `.zip` beside them are skipped. One that fails (password-protected, damaged, missing volumes) isn't retried until it changes, for example when a missing volume arrives.
+
+To keep auto-convert out of certain folders, list them under **Skip these folders** in the converter card, one per line (for example `/folder`), then click **Save list**. You can also pick a folder in the tree and click **Skip selected folder**. Paths are relative to the data root, and archives anywhere inside a listed folder, including its subfolders, are ignored. Manual conversions with the Convert button aren't affected. The env var `AUTO_CONVERT_EXCLUDE` (comma-separated) sets the starting list.
 
 Settings changed in the UI are saved to `SETTINGS_PATH` and override the env vars on restart.
 
@@ -224,6 +226,7 @@ Environment variables:
 - `AUTO_CONVERT_DELETE_SOURCE` (default: `false`) delete archives after auto-convert (also needs `ALLOW_SOURCE_DELETE=true`)
 - `AUTO_CONVERT_SCAN_MS` (default: `60000`) how often auto-convert scans
 - `AUTO_CONVERT_MIN_AGE_MS` (default: `120000`) how long an archive must be unchanged before auto-convert touches it
+- `AUTO_CONVERT_EXCLUDE` (default: empty) comma-separated folders, relative to `ZIP_ROOT`, that auto-convert skips
 - `SETTINGS_PATH` (default: `<ZIP_OUTPUT_DIR>/settings.json`) where UI settings are saved
 
 Compose-oriented variables (`.env`):
